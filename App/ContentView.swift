@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import UIKit
 
 struct ContentView: View {
     var body: some View {
@@ -20,6 +21,8 @@ func card<V: View>(@ViewBuilder _ content: () -> V) -> some View {
 
 struct HomeView: View {
     @EnvironmentObject var store: SpeedStore
+    @State private var reportImageURL: URL? = nil
+    @State private var copied = false
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -29,6 +32,12 @@ struct HomeView: View {
                     purityCard
                     latencyCard
                     downloadCard
+                    streamingCard
+                    dnsCard
+                    webrtcCard
+                    portsCard
+                    blacklistCard
+                    reportCard
                     historyCard
                 }
                 .padding()
@@ -65,7 +74,7 @@ struct HomeView: View {
             Button {
                 Task { await store.runAll() }
             } label: {
-                Text(store.testing ? "测速中…" : "开始测速").frame(maxWidth: .infinity)
+                Text(store.testing ? "全面体检中…" : "一键全面体检").frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
             .disabled(store.testing)
@@ -75,12 +84,21 @@ struct HomeView: View {
     var exitCard: some View {
         card {
             Text("当前出口").font(.headline)
-            row("IP", store.exit.ip)
+            row("IPv4 出口", store.exit.ip)
+            row("IPv6 出口", store.exit.ipv6)
             row("归属地", "\(store.exit.country) \(store.exit.region) \(store.exit.city)")
             row("ASN 归属", store.exit.asn)
+            row("ASN 类型", store.exit.asnType)
             row("企业归属", store.exit.company)
             row("运营商", store.exit.isp)
             row("时区", store.exit.timezone)
+            row("反向 DNS", store.exit.reverseDNS)
+            row("网段 / 路由", store.exit.route)
+            row("RPKI 授权", store.exit.rpki)
+            row("网段名称", store.exit.netName)
+            row("网段注册日期", store.exit.regDate)
+            row("网段更新日期", store.exit.updatedDate)
+            if let rs = store.exit.riskScore { row("ipquery 风险分", "\(rs)（越低越干净）") }
             row("双源对照", "\(store.exit.country2) \(store.exit.city2) · \(store.exit.isp2)")
         }
     }
@@ -115,15 +133,21 @@ struct HomeView: View {
             }
             Text("评估与建议").font(.subheadline.weight(.semibold))
             ForEach(store.scoreItems) { item in
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title).font(.subheadline.weight(.medium))
-                        Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup {
+                    Text(item.explanation.isEmpty ? item.detail : item.explanation)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.subheadline.weight(.medium))
+                            Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(item.points > 0 ? "+\(item.points)" : "\(item.points)")
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(item.points > 0 ? .green : item.points < 0 ? .red : .secondary)
                     }
-                    Spacer()
-                    Text(item.points > 0 ? "+\(item.points)" : "\(item.points)")
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(item.points > 0 ? .green : item.points < 0 ? .red : .secondary)
                 }
             }
             Divider()
@@ -173,18 +197,34 @@ struct HomeView: View {
         card {
             Text("延迟测速").font(.headline)
             ForEach(store.targets) { t in
-                HStack {
-                    Text(t.name).frame(width: 90, alignment: .leading)
-                    if let ms = t.ms {
-                        Text("\(Int(ms)) ms").monospacedDigit()
-                            .foregroundStyle(ms < 100 ? .green : ms < 250 ? .orange : .red)
-                        Spacer()
-                        Text("抖动 \(Int(t.jitter)) ms · 成功 \(Int(t.successRate * 100))%")
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if t.samples.isEmpty {
+                            Text("暂无采样").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("采样 \(t.samples.count) 次：最快 \(Int(t.samples.min() ?? 0)) ms · 平均 \(Int(t.samples.reduce(0, +) / Double(t.samples.count))) ms · 最慢 \(Int(t.samples.max() ?? 0)) ms")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(t.samples.map { "\(Int($0))" }.joined(separator: " / ") + " ms")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Text("DNS 解析耗时：\(t.dnsMs.map { "\(Int($0)) ms" } ?? "未知（未测/失败）")")
                             .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text("超时").foregroundStyle(.red); Spacer()
                     }
-                }.font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    HStack {
+                        Text(t.name).frame(width: 90, alignment: .leading)
+                        if let ms = t.ms {
+                            Text("\(Int(ms)) ms").monospacedDigit()
+                                .foregroundStyle(ms < 100 ? .green : ms < 250 ? .orange : .red)
+                            Spacer()
+                            Text("抖动 \(Int(t.jitter)) ms · 成功 \(Int(t.successRate * 100))%")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("超时").foregroundStyle(.red); Spacer()
+                        }
+                    }.font(.subheadline)
+                }
             }
         }
     }
@@ -206,6 +246,183 @@ struct HomeView: View {
             } else {
                 Text("开始测速后显示实时曲线").font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+
+    func statusColor(_ status: String) -> Color {
+        switch status {
+        case "可用", "可达": return .green
+        case "受限", "不可达": return .red
+        default: return .orange
+        }
+    }
+
+    var streamingCard: some View {
+        card {
+            HStack {
+                Text("流媒体 / AI 解锁").font(.headline)
+                Spacer()
+                Button("重测") { Task { await store.checkStreaming() } }.font(.caption)
+            }
+            if store.streaming.isEmpty {
+                Text("一键全面体检后显示 Netflix / YouTube Premium / Disney+ / ChatGPT / OpenAI / Claude / TikTok 可达性与地区判断")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.streaming) { r in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(r.name).font(.subheadline.weight(.medium))
+                        Spacer()
+                        if let ms = r.ms { Text("\(Int(ms)) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                        Text(r.status)
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(statusColor(r.status).opacity(0.15), in: .capsule)
+                            .foregroundStyle(statusColor(r.status))
+                    }
+                    Text("地区：\(r.region) · \(r.evidence)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    var dnsCard: some View {
+        card {
+            HStack {
+                Text("DNS 泄露检测").font(.headline)
+                Spacer()
+                Button("重测") { Task { await store.checkDNSLeak() } }.font(.caption)
+            }
+            if store.dnsVerdict.isEmpty {
+                Text("全面体检时触发唯一子域名解析，对比实际递归解析器与出口归属").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(store.dnsVerdict).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.dnsResolvers) { r in
+                row(r.ip, "\(r.country) · \(r.isp)")
+            }
+            HStack(spacing: 12) {
+                linkBtn("dnsleaktest.com", "https://dnsleaktest.com/")
+                linkBtn("ipleak.net", "https://ipleak.net/")
+            }
+        }
+    }
+
+    var webrtcCard: some View {
+        card {
+            HStack {
+                Text("WebRTC 泄露详细").font(.headline)
+                Spacer()
+                Button("重测") { Task { await store.checkWebRTC() } }.font(.caption)
+            }
+            if store.webrtcCandidates.isEmpty {
+                Text("全面体检时向 3 个 STUN 服务器逐条查询映射地址").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.webrtcCandidates) { c in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(c.server).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(c.mapped).font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(c.mapped == "无响应" ? .green : (c.verdict.contains("无泄露") ? .green : .red))
+                    }
+                    Text(c.verdict).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    var portsCard: some View {
+        card {
+            HStack {
+                Text("端口 / 协议可用性").font(.headline)
+                Spacer()
+                Button("重测") { Task { await store.checkPorts() } }.font(.caption)
+            }
+            if store.ports.isEmpty {
+                Text("全面体检时检测 443/80/53/853/22 TCP 连通与 UDP 出站").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.ports) { p in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(p.name).font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(p.open == nil ? "未知" : (p.open! ? "通" : "不通"))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.open == nil ? .orange : (p.open! ? .green : .red))
+                        if let ms = p.ms { Text("\(Int(ms)) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    }
+                    Text("\(p.target) · \(p.note)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    var blacklistCard: some View {
+        card {
+            HStack {
+                Text("黑名单 / IP 历史多源").font(.headline)
+                Spacer()
+                Button("重测") { Task { await store.checkBlacklist() } }.font(.caption)
+            }
+            if store.blacklist.isEmpty {
+                Text("全面体检时查询 ipquery 风险分等免费源，其余跳转原站").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.blacklist) { b in
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(b.name).font(.subheadline.weight(.medium))
+                        Text(b.result).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    linkBtn("查询", b.url)
+                }
+            }
+        }
+    }
+
+    var reportCard: some View {
+        card {
+            Text("全面体检报告").font(.headline)
+            Text("生成可分享的报告卡图片，或复制文本报告").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button(copied ? "已复制" : "复制文本报告") {
+                    UIPasteboard.general.string = store.reportText
+                    copied = true
+                }
+                .buttonStyle(.glass)
+                Button("生成报告图") { makeReportImage() }
+                    .buttonStyle(.glassProminent)
+            }
+            if let url = reportImageURL {
+                ShareLink(item: url) {
+                    Label("分享报告图", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.glass)
+            }
+            ShareLink(item: store.reportText) {
+                Label("分享文本报告", systemImage: "text.bubble")
+            }
+            .buttonStyle(.glass)
+        }
+    }
+
+    @MainActor func makeReportImage() {
+        let view = ReportCardView(
+            ip: store.exit.ip, ipv6: store.exit.ipv6,
+            location: "\(store.exit.country) \(store.exit.city)",
+            isp: store.exit.isp, asn: store.exit.asn,
+            score: store.score, grade: store.grade,
+            avgMs: store.avgMs, downloadMbps: store.downloadMbps,
+            streaming: store.streaming.map { "\($0.name) \($0.status)" },
+            dateText: Date().formatted(date: .abbreviated, time: .shortened))
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 3
+        if let image = renderer.uiImage, let data = image.pngData() {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("节点体检报告.png")
+            try? data.write(to: url)
+            reportImageURL = url
         }
     }
 
@@ -277,8 +494,8 @@ struct SettingsView: View {
                     }
                     card {
                         Text("关于").font(.headline)
-                        HStack { Text("版本"); Spacer(); Text("1.0.0").foregroundStyle(.secondary) }
-                        Text("出口数据：ip-api.com / ipwho.is / ipapi.is 三源交叉；纯净度为 App 内透明算法，IPQS 等需密钥的分数不编造，跳转原站查询。")
+                        HStack { Text("版本"); Spacer(); Text("1.1.0").foregroundStyle(.secondary) }
+                        Text("出口数据：ipify / ipwho.is / ipquery / ipapi.is / RIPEstat 多源交叉；纯净度为 App 内透明算法，IPQS 等需密钥的分数不编造，跳转原站查询。流媒体解锁以站点实际响应为准，拿不准标未知。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -290,5 +507,50 @@ struct SettingsView: View {
                 Button("清空", role: .destructive) { store.clearHistory() }
             }
         }
+    }
+}
+
+
+struct ReportCardView: View {
+    var ip: String
+    var ipv6: String
+    var location: String
+    var isp: String
+    var asn: String
+    var score: Int
+    var grade: String
+    var avgMs: Double
+    var downloadMbps: Double
+    var streaming: [String]
+    var dateText: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("节点全面体检报告").font(.title2.weight(.bold))
+            Text(dateText).font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(score)").font(.system(size: 56, weight: .bold, design: .rounded))
+                Text("/ 100 · \(grade)").font(.headline)
+                Spacer()
+                VStack(alignment: .trailing) {
+                    Text("\(Int(avgMs)) ms").font(.title3.weight(.bold).monospacedDigit())
+                    Text("\(String(format: "%.1f", downloadMbps)) Mbps").font(.subheadline.monospacedDigit())
+                }
+            }
+            Divider()
+            Text("出口：\(ip)").font(.subheadline)
+            Text("IPv6：\(ipv6)").font(.subheadline)
+            Text("归属地：\(location)").font(.subheadline)
+            Text("运营商：\(isp)").font(.subheadline)
+            Text("ASN：\(asn)").font(.subheadline)
+            if !streaming.isEmpty {
+                Divider()
+                Text("解锁：" + streaming.joined(separator: " · ")).font(.caption)
+            }
+            Divider()
+            Text("节点测速 v1.1.0 · 作者小杜").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(24)
+        .frame(width: 420)
+        .background(Color(.systemBackground))
     }
 }

@@ -8,6 +8,8 @@ struct ExitInfo {
     var country2 = "—", city2 = "—", isp2 = "—"
     var company = "—", asnOrg = "—", asnType = "—", route = "—", rpki = "—"
     var isVPN = false, isTor = false, isProxy2 = false, isDatacenter = false, isAbuser = false
+    var ipv6 = "—", reverseDNS = "—", regDate = "—", updatedDate = "—", netName = "—"
+    var riskScore: Int? = nil
     var loaded = false
 }
 
@@ -18,6 +20,8 @@ struct LatencyTarget: Identifiable {
     var ms: Double? = nil
     var successRate: Double = 0
     var jitter: Double = 0
+    var samples: [Double] = []
+    var dnsMs: Double? = nil
 }
 
 struct ScoreItem: Identifiable {
@@ -25,6 +29,7 @@ struct ScoreItem: Identifiable {
     let title: String
     let detail: String
     let points: Int
+    var explanation: String = ""
 }
 
 struct HistoryRecord: Codable, Identifiable {
@@ -56,6 +61,12 @@ final class SpeedStore: ObservableObject {
     @Published var webrtcChecked = false
     @Published var history: [HistoryRecord] = []
     @Published var statusText = "点开始测速"
+    @Published var streaming: [StreamResult] = []
+    @Published var dnsResolvers: [DNSResolver] = []
+    @Published var dnsVerdict: String = ""
+    @Published var webrtcCandidates: [WebRTCCandidate] = []
+    @Published var ports: [PortResult] = []
+    @Published var blacklist: [BlacklistSource] = []
 
     init() { loadHistory() }
 
@@ -64,51 +75,107 @@ final class SpeedStore: ObservableObject {
         return v.isEmpty ? 0 : v.reduce(0, +) / Double(v.count)
     }
 
-    // MARK: 出口信息（双源交叉）
+    // MARK: 出口信息（多源交叉：ipify / ipwho.is / ipquery / ipapi.is / RIPEstat）
     func fetchExit() async {
-        async let a = Self.getJSON("https://ip-api.com/json/?fields=status,country,regionName,city,timezone,isp,org,as,query,hosting,proxy,mobile")
-        async let b = Self.getJSON("https://ipwho.is/")
-        async let c = Self.getJSON("https://api.ipapi.is/")
-        let (ja, jb, jc) = await (a, b, c)
         var e = ExitInfo()
-        if let j = ja {
-            e.ip = j["query"] as? String ?? "—"
+        // IPv4 / IPv6 出口
+        if let j = await Self.getJSON("https://api.ipify.org?format=json") {
+            e.ip = j["ip"] as? String ?? "—"
+        }
+        if let j = await Self.getJSON("https://api64.ipify.org?format=json"),
+           let v6 = j["ip"] as? String, v6.contains(":") {
+            e.ipv6 = v6
+        } else {
+            e.ipv6 = "无（纯 IPv4 出口）"
+        }
+        guard e.ip != "—" else { exit = e; return }
+        e.loaded = true
+        async let who = Self.getJSON("https://ipwho.is/\(e.ip)")
+        async let query = Self.getJSON("https://api.ipquery.io/\(e.ip)")
+        async let apiis = Self.getJSON("https://api.ipapi.is/?q=\(e.ip)")
+        async let prefix = Self.getJSON("https://stat.ripe.net/data/prefix-overview/data.json?resource=\(e.ip)")
+        async let whois = Self.getJSON("https://stat.ripe.net/data/whois/data.json?resource=\(e.ip)")
+        let (jw, jq, ja, jp, jwhois) = await (who, query, apiis, prefix, whois)
+        if let j = jw {
             e.country = j["country"] as? String ?? "—"
-            e.region = j["regionName"] as? String ?? "—"
+            e.region = j["region"] as? String ?? "—"
             e.city = j["city"] as? String ?? "—"
-            e.timezone = j["timezone"] as? String ?? "—"
-            e.isp = j["isp"] as? String ?? "—"
-            e.asn = j["as"] as? String ?? "—"
-            e.hosting = j["hosting"] as? Bool ?? false
-            e.proxy = j["proxy"] as? Bool ?? false
-            e.mobile = j["mobile"] as? Bool ?? false
-            e.loaded = true
-        }
-        if let j = jb {
-            if e.ip == "—" { e.ip = j["ip"] as? String ?? "—"; e.loaded = true }
-            e.country2 = j["country"] as? String ?? "—"
-            e.city2 = j["city"] as? String ?? "—"
+            if let tz = j["timezone"] as? [String: Any] { e.timezone = tz["id"] as? String ?? "—" }
             if let conn = j["connection"] as? [String: Any] {
-                e.isp2 = conn["isp"] as? String ?? "—"
+                e.isp = conn["isp"] as? String ?? "—"
+                e.asnOrg = conn["org"] as? String ?? "—"
+                e.asnType = conn["type"] as? String ?? "—"
+                if let asnNum = (conn["asn"] as? NSNumber)?.intValue {
+                    e.asn = "AS\(asnNum) \(e.asnOrg)"
+                }
+                if e.asnType.lowercased() == "hosting" { e.isDatacenter = true; e.hosting = true }
             }
-            if e.timezone == "—", let tz = j["timezone"] as? [String: Any] {
-                e.timezone = tz["id"] as? String ?? "—"
+            e.country2 = e.country; e.city2 = e.city; e.isp2 = e.isp
+        }
+        if let j = jq {
+            if let loc = j["location"] as? [String: Any] {
+                e.country2 = loc["country"] as? String ?? e.country2
+                e.city2 = loc["city"] as? String ?? e.city2
+                if e.country == "—" { e.country = e.country2 }
+                if e.city == "—" { e.city = e.city2 }
+                if e.region == "—" { e.region = loc["state"] as? String ?? "—" }
+                if e.timezone == "—" { e.timezone = loc["timezone"] as? String ?? "—" }
+            }
+            if let isp = j["isp"] as? [String: Any] {
+                e.isp2 = isp["isp"] as? String ?? e.isp2
+                if e.isp == "—" { e.isp = e.isp2 }
+                if e.asn == "—" { e.asn = isp["asn"] as? String ?? "—" }
+            }
+            if let risk = j["risk"] as? [String: Any] {
+                e.isVPN = risk["is_vpn"] as? Bool ?? false
+                e.isTor = risk["is_tor"] as? Bool ?? false
+                e.isProxy2 = risk["is_proxy"] as? Bool ?? false
+                e.proxy = e.isProxy2
+                if (risk["is_datacenter"] as? Bool) == true { e.isDatacenter = true; e.hosting = true }
+                e.mobile = risk["is_mobile"] as? Bool ?? false
+                e.riskScore = (risk["risk_score"] as? NSNumber)?.intValue
+                if let rs = e.riskScore, rs >= 75 { e.isAbuser = true }
             }
         }
-        if let j = jc {
-            e.isVPN = j["is_vpn"] as? Bool ?? false
-            e.isTor = j["is_tor"] as? Bool ?? false
-            e.isProxy2 = j["is_proxy"] as? Bool ?? false
-            e.isDatacenter = j["is_datacenter"] as? Bool ?? false
-            e.isAbuser = j["is_abuser"] as? Bool ?? false
-            if let comp = j["company"] as? [String: Any] {
-                e.company = comp["name"] as? String ?? "—"
+        if let j = ja {
+            if let host = j["hostname"] as? String, !host.isEmpty { e.reverseDNS = host }
+            if let comp = j["company"] as? String, !comp.hasPrefix("Company ") { e.company = comp }
+            else if let comp = j["company"] as? [String: Any] { e.company = comp["name"] as? String ?? "—" }
+            if e.company == "—" { e.company = e.asnOrg }
+            if let asnStr = j["asn"] as? String, e.asn == "—" { e.asn = asnStr }
+        }
+        // RIPEstat 网段 + RPKI
+        var asnNumForRPKI: String? = nil
+        if let j = jp, let data = j["data"] as? [String: Any] {
+            e.route = data["resource"] as? String ?? "—"
+            if let asns = data["asns"] as? [[String: Any]], let first = asns.first {
+                if let n = (first["asn"] as? NSNumber)?.intValue { asnNumForRPKI = "AS\(n)" }
+                if e.asnOrg == "—" { e.asnOrg = first["holder"] as? String ?? "—" }
             }
-            if let asn = j["asn"] as? [String: Any] {
-                e.asnOrg = asn["org"] as? String ?? "—"
-                e.asnType = asn["type"] as? String ?? "—"
-                e.route = asn["route"] as? String ?? "—"
-                e.rpki = asn["rpki_status"] as? String ?? "—"
+            if let block = data["block"] as? [String: Any], e.netName == "—" {
+                e.netName = block["desc"] as? String ?? "—"
+            }
+        }
+        if let asnRes = asnNumForRPKI, e.route != "—",
+           let j = await Self.getJSON("https://stat.ripe.net/data/rpki-validation/data.json?resource=\(asnRes)&prefix=\(e.route)"),
+           let data = j["data"] as? [String: Any] {
+            e.rpki = data["status"] as? String ?? "—"
+        }
+        // RIPEstat whois 注册日期
+        if let j = jwhois, let data = j["data"] as? [String: Any],
+           let records = data["records"] as? [[[String: Any]]] {
+            for record in records {
+                for field in record {
+                    let key = (field["key"] as? String ?? "").lowercased()
+                    let value = field["value"] as? String ?? ""
+                    if value.isEmpty { continue }
+                    if key == "regdate" || key == "created" { e.regDate = value }
+                    if key == "updated" || key == "last-modified" { e.updatedDate = value }
+                    if key == "netname" { e.netName = value }
+                    if key == "organization" || key == "org-name" {
+                        if e.company == "—" { e.company = value }
+                    }
+                }
             }
         }
         exit = e
@@ -127,11 +194,15 @@ final class SpeedStore: ObservableObject {
     // MARK: 延迟
     func testLatency() async {
         for i in targets.indices {
+            if let host = URL(string: targets[i].url)?.host {
+                targets[i].dnsMs = await Self.dnsResolveMs(host: host)
+            }
             var samples: [Double] = []
             for _ in 0..<5 {
                 if let ms = await Self.ping(targets[i].url) { samples.append(ms) }
                 gaugeMs = samples.last ?? gaugeMs
             }
+            targets[i].samples = samples
             if samples.isEmpty {
                 targets[i].ms = nil; targets[i].successRate = 0; targets[i].jitter = 0
             } else {
@@ -192,9 +263,7 @@ final class SpeedStore: ObservableObject {
 
     // MARK: WebRTC/STUN 出口检测
     func checkWebRTC() async {
-        webrtcChecked = false
-        webrtcIP = await Self.stunIP()
-        webrtcChecked = true
+        await checkWebRTCDetailed()
     }
 
     static func stunIP() async -> String? {
@@ -300,6 +369,21 @@ final class SpeedStore: ObservableObject {
             }
         }
         _ = base
+        let explanations: [String: String] = [
+            "基础分": "所有出口的起点分，之后按住宅/机房、代理标记、ASN 信誉等逐项加减，封顶 100、下限 0。等级：珍藏≥90、合格≥75、一般≥55、高危<55。",
+            "IP 类型": "住宅/宽带 IP 最接近真实用户，风控最宽松；机房 IP 一眼被识别为服务器，注册、登录、流媒体都容易被拦。移动 IP 居中。",
+            "代理标记": "被公开代理/VPN 数据库收录的出口，平台可直接识别并限流或封号；未标记说明还没进公开名单。",
+            "ASN 信誉": "知名家宽运营商（Comcast、Cox、中华电信、KT 等）的网段信誉最好；云厂商/机房 ASN（Amazon、Google、Hetzner 等）默认按服务器对待。",
+            "地理一致性": "两个独立数据库对国家判断一致，说明定位稳定；不一致常见于新网段、 anycast 或数据库过期，风控会多看一眼。",
+            "VPN 标记": "被标记为 VPN 出口的 IP，流媒体和 AI 服务常按地区政策拦截。",
+            "Tor 标记": "Tor 出口节点滥用记录多，绝大多数平台直接拒绝。",
+            "滥用记录": "近期有垃圾邮件、扫描、撞库等滥用举报，登录主力账号风险高。",
+            "机房标记": "数据中心网段，即使没被标 hosting，也按服务器 IP 对待。",
+            "WebRTC 泄露": "浏览器/客户端 WebRTC 的 STUN 请求可能绕过代理暴露真实 IP；STUN 出口与当前出口一致或 UDP 被拦，才算防漏生效。",
+        ]
+        for idx in items.indices {
+            items[idx].explanation = explanations[items[idx].title] ?? ""
+        }
         return items
     }
 
@@ -327,7 +411,15 @@ final class SpeedStore: ObservableObject {
         await testDownload()
         statusText = "查 WebRTC 泄露…"
         await checkWebRTC()
-        statusText = "完成"
+        statusText = "查流媒体解锁…"
+        await checkStreaming()
+        statusText = "查 DNS 泄露…"
+        await checkDNSLeak()
+        statusText = "查端口可用性…"
+        await checkPorts()
+        statusText = "查黑名单多源…"
+        await checkBlacklist()
+        statusText = "全面体检完成"
         testing = false
         let rec = HistoryRecord(date: Date(), ip: exit.ip,
                                 location: "\(exit.country) \(exit.city)",
