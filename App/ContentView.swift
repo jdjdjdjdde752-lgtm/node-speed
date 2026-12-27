@@ -37,6 +37,8 @@ struct HomeView: View {
                     webrtcCard
                     portsCard
                     blacklistCard
+                    disguiseCard
+                    isolationCard
                     reportCard
                     historyCard
                 }
@@ -382,6 +384,130 @@ struct HomeView: View {
         }
     }
 
+
+    var disguiseColor: Color {
+        switch store.disguiseGrade {
+        case "伪装强": return .green
+        case "良好": return .teal
+        case "一般": return .orange
+        default: return .red
+        }
+    }
+
+    var disguiseCard: some View {
+        card {
+            HStack(alignment: .firstTextBaseline) {
+                Text("伪装度").font(.headline)
+                Spacer()
+                Button("重测") { Task { await store.checkDisguise() } }.font(.caption)
+                Text("\(store.disguiseScore)").font(.system(size: 40, weight: .bold, design: .rounded))
+                Text("/ 100").foregroundStyle(.secondary)
+                Text(store.disguiseGrade)
+                    .font(.subheadline.weight(.bold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(disguiseColor.opacity(0.2), in: .capsule)
+                    .foregroundStyle(disguiseColor)
+            }
+            ProgressView(value: Double(store.disguiseScore), total: 100).tint(disguiseColor)
+            Text("系统环境（本机实测）").font(.subheadline.weight(.semibold))
+            row("系统时区", store.systemTimeZoneID)
+            row("系统地区 / 语言", "\(store.systemRegionCode) / \(store.systemLanguageCode)（\(store.systemLanguagesText)）")
+            row("屏幕 / 系统", "\(store.screenText) · \(store.deviceText)")
+            row("出口国家", "\(store.exit.country)（\(store.exit.countryCode)）· 时区 \(store.exit.timezone)")
+            if store.disguiseItems.isEmpty {
+                Text("一键全面体检或点重测后评分：时区、地区、语言、WebRTC/DNS/IPv6 泄露、代理标记、机房 IP 逐项加减分")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.disguiseItems) { item in
+                DisclosureGroup {
+                    Text(item.advice)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.subheadline.weight(.medium))
+                            Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(item.points > 0 ? "+\(item.points)" : "\(item.points)")
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(item.points > 0 ? .green : item.points < 0 ? .red : .secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    var isolationColor: Color {
+        if store.checklistRiskLevel.contains("高") { return .red }
+        if store.checklistRiskLevel.contains("中") { return .orange }
+        return .green
+    }
+
+    var isolationCard: some View {
+        card {
+            HStack(alignment: .firstTextBaseline) {
+                Text("账号隔离体检").font(.headline)
+                Spacer()
+                Text(store.checklistRiskLevel)
+                    .font(.subheadline.weight(.bold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(isolationColor.opacity(0.2), in: .capsule)
+                    .foregroundStyle(isolationColor)
+            }
+            Text("Chrome Profile 历史封号残留与账号隔离自检。说明：App 无法直接读取 Chrome 数据、也读不到封号记录，这是自检清单勾选 + 上方环境实测结合评估，勾得越实事求是越准。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("已答 \(store.checklistAnsweredCount)/\(isolationChecklist.count) · 风险指数 \(store.checklistRiskIndex)")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("重置清单") { store.resetChecklist() }.font(.caption)
+            }
+            ProgressView(value: Double(store.checklistRiskIndex), total: 100).tint(isolationColor)
+            ForEach(isolationChecklist) { item in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.title).font(.subheadline.weight(.medium))
+                    Text(item.why).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        answerButton(item, true, "是")
+                        answerButton(item, false, "否")
+                        if store.checklistAnswers[item.id] == item.riskyAnswer {
+                            Text("风险 +\(item.weight)").font(.caption.weight(.bold)).foregroundStyle(.red)
+                        }
+                    }
+                    if store.checklistAnswers[item.id] == item.riskyAnswer {
+                        Text("建议：\(item.advice)").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            Divider()
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("每号独立 Profile：Chrome 右上角头像 → 添加 → 每个账号一个 Profile，桌面快捷方式分开；不要在同一 Profile 里切换登录多个账号。")
+                    Text("独立 IP：主力账号固定一条干净出口（先查纯净度+伪装度），小号、被封号用过的 IP 不再登主力号；时区、语言、地区与 IP 国家一致。")
+                    Text("清残留步骤：新 Profile 不登录旧 Google 账号同步；设置 → 隐私和安全 → 清除浏览数据（Cookie、缓存、站点数据）；隔离 Profile 只留必需扩展；开 WebRTC 防漏与远程 DNS 后用本 App 复测。")
+                    Text("合规提醒：账号被封先走官方申诉；隔离是防关联、防误伤的卫生习惯，不要用新账号绕过平台封禁处罚。")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text("隔离建议（独立 Profile / 独立 IP / 清残留）").font(.subheadline.weight(.semibold))
+            }
+        }
+    }
+
+    func answerButton(_ item: ChecklistItem, _ value: Bool, _ label: String) -> some View {
+        let selected = store.checklistAnswers[item.id] == value
+        return Button(label) { store.setChecklistAnswer(item.id, value) }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 18).padding(.vertical, 6)
+            .background(selected ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.12), in: .capsule)
+            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .buttonStyle(.plain)
+    }
+
     var reportCard: some View {
         card {
             Text("全面体检报告").font(.headline)
@@ -414,6 +540,8 @@ struct HomeView: View {
             location: "\(store.exit.country) \(store.exit.city)",
             isp: store.exit.isp, asn: store.exit.asn,
             score: store.score, grade: store.grade,
+            disguiseScore: store.disguiseScore, disguiseGrade: store.disguiseGrade,
+            isolationLevel: store.checklistRiskLevel,
             avgMs: store.avgMs, downloadMbps: store.downloadMbps,
             streaming: store.streaming.map { "\($0.name) \($0.status)" },
             dateText: Date().formatted(date: .abbreviated, time: .shortened))
@@ -447,7 +575,7 @@ struct HomeView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text("\(Int(r.avgMs))ms \(String(format: "%.0f", r.downloadMbps))Mbps \(r.score)分\(r.grade)")
+                    Text("\(Int(r.avgMs))ms \(String(format: "%.0f", r.downloadMbps))Mbps 纯净\(r.score)分\(r.disguiseScore.map { " 伪装\($0)分" } ?? "")")
                         .font(.caption.monospacedDigit())
                 }
             }
@@ -494,8 +622,8 @@ struct SettingsView: View {
                     }
                     card {
                         Text("关于").font(.headline)
-                        HStack { Text("版本"); Spacer(); Text("1.1.0").foregroundStyle(.secondary) }
-                        Text("出口数据：ipify / ipwho.is / ipquery / ipapi.is / RIPEstat 多源交叉；纯净度为 App 内透明算法，IPQS 等需密钥的分数不编造，跳转原站查询。流媒体解锁以站点实际响应为准，拿不准标未知。")
+                        HStack { Text("版本"); Spacer(); Text("1.2.0").foregroundStyle(.secondary) }
+                        Text("出口数据：ipify / ipwho.is / ipquery / ipapi.is / RIPEstat 多源交叉；纯净度为 App 内透明算法，IPQS 等需密钥的分数不编造，跳转原站查询。流媒体解锁以站点实际响应为准，拿不准标未知。伪装度为系统环境与出口实测的透明评分；账号隔离体检是自检清单，App 无法读取 Chrome 数据或封号记录。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -519,6 +647,9 @@ struct ReportCardView: View {
     var asn: String
     var score: Int
     var grade: String
+    var disguiseScore: Int
+    var disguiseGrade: String
+    var isolationLevel: String
     var avgMs: Double
     var downloadMbps: Double
     var streaming: [String]
@@ -541,13 +672,14 @@ struct ReportCardView: View {
             Text("IPv6：\(ipv6)").font(.subheadline)
             Text("归属地：\(location)").font(.subheadline)
             Text("运营商：\(isp)").font(.subheadline)
+            Text("伪装度：\(disguiseScore)/100（\(disguiseGrade)）· 账号隔离：\(isolationLevel)").font(.subheadline)
             Text("ASN：\(asn)").font(.subheadline)
             if !streaming.isEmpty {
                 Divider()
                 Text("解锁：" + streaming.joined(separator: " · ")).font(.caption)
             }
             Divider()
-            Text("节点测速 v1.1.0 · 作者小杜").font(.caption).foregroundStyle(.secondary)
+            Text("节点测速 v1.2.0 · 作者小杜").font(.caption).foregroundStyle(.secondary)
         }
         .padding(24)
         .frame(width: 420)

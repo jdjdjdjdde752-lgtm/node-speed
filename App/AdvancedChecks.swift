@@ -406,7 +406,26 @@ extension SpeedStore {
             lines.append("黑名单多源：")
             for b in blacklist { lines.append("  \(b.name)：\(b.result)") }
         }
-        lines.append("—— 节点测速 v1.1.0 · 作者小杜")
+        if !disguiseItems.isEmpty {
+            lines.append("伪装度：\(disguiseScore)/100（\(disguiseGrade)）")
+            lines.append("  系统环境：时区 \(systemTimeZoneID) · 地区 \(systemRegionCode) · 语言 \(systemLanguageCode) · 屏幕 \(screenText) · \(deviceText)")
+            for item in disguiseItems {
+                lines.append("  \(item.title)：\(item.points > 0 ? "+" : "")\(item.points)（\(item.detail)）")
+                if item.points < 0 { lines.append("    修复：\(item.advice)") }
+            }
+        }
+        lines.append("账号隔离体检（自检清单，已答 \(checklistAnsweredCount)/\(isolationChecklist.count)）：\(checklistRiskLevel)，风险指数 \(checklistRiskIndex)")
+        lines.append("  说明：App 无法直接读取 Chrome Profile 数据，以下为自检勾选结果，不代表读到了封号记录。")
+        for item in isolationChecklist {
+            if let ans = checklistAnswers[item.id] {
+                let risky = ans == item.riskyAnswer
+                lines.append("  \(item.title) \(ans ? "是" : "否")\(risky ? "（风险 +\(item.weight)）" : "")")
+                if risky { lines.append("    建议：\(item.advice)") }
+            } else {
+                lines.append("  \(item.title) 未答")
+            }
+        }
+        lines.append("—— 节点测速 v1.2.0 · 作者小杜")
         return lines.joined(separator: "\n")
     }
 }

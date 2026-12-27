@@ -9,6 +9,7 @@ struct ExitInfo {
     var company = "—", asnOrg = "—", asnType = "—", route = "—", rpki = "—"
     var isVPN = false, isTor = false, isProxy2 = false, isDatacenter = false, isAbuser = false
     var ipv6 = "—", reverseDNS = "—", regDate = "—", updatedDate = "—", netName = "—"
+    var countryCode = "—", ipv6Country = "—", ipv6CountryCode = "—"
     var riskScore: Int? = nil
     var loaded = false
 }
@@ -41,6 +42,7 @@ struct HistoryRecord: Codable, Identifiable {
     var downloadMbps: Double
     var score: Int
     var grade: String
+    var disguiseScore: Int? = nil
 }
 
 @MainActor
@@ -67,8 +69,14 @@ final class SpeedStore: ObservableObject {
     @Published var webrtcCandidates: [WebRTCCandidate] = []
     @Published var ports: [PortResult] = []
     @Published var blacklist: [BlacklistSource] = []
+    @Published var checklistAnswers: [String: Bool] = [:]
 
-    init() { loadHistory() }
+    init() {
+        loadHistory()
+        if let saved = UserDefaults.standard.dictionary(forKey: "isolationChecklist") as? [String: Bool] {
+            checklistAnswers = saved
+        }
+    }
 
     var avgMs: Double {
         let v = targets.compactMap { $0.ms }
@@ -98,6 +106,7 @@ final class SpeedStore: ObservableObject {
         let (jw, jq, ja, jp, jwhois) = await (who, query, apiis, prefix, whois)
         if let j = jw {
             e.country = j["country"] as? String ?? "—"
+            e.countryCode = j["country_code"] as? String ?? "—"
             e.region = j["region"] as? String ?? "—"
             e.city = j["city"] as? String ?? "—"
             if let tz = j["timezone"] as? [String: Any] { e.timezone = tz["id"] as? String ?? "—" }
@@ -115,6 +124,7 @@ final class SpeedStore: ObservableObject {
         if let j = jq {
             if let loc = j["location"] as? [String: Any] {
                 e.country2 = loc["country"] as? String ?? e.country2
+                if e.countryCode == "—" { e.countryCode = loc["country_code"] as? String ?? "—" }
                 e.city2 = loc["city"] as? String ?? e.city2
                 if e.country == "—" { e.country = e.country2 }
                 if e.city == "—" { e.city = e.city2 }
@@ -177,6 +187,11 @@ final class SpeedStore: ObservableObject {
                     }
                 }
             }
+        }
+        if e.ipv6.contains(":"),
+           let j = await Self.getJSON("https://ipwho.is/\(e.ipv6)") {
+            e.ipv6Country = j["country"] as? String ?? "—"
+            e.ipv6CountryCode = j["country_code"] as? String ?? "—"
         }
         exit = e
     }
@@ -419,12 +434,14 @@ final class SpeedStore: ObservableObject {
         await checkPorts()
         statusText = "查黑名单多源…"
         await checkBlacklist()
+        statusText = "评估伪装度…"
+        await checkDisguise()
         statusText = "全面体检完成"
         testing = false
         let rec = HistoryRecord(date: Date(), ip: exit.ip,
                                 location: "\(exit.country) \(exit.city)",
                                 avgMs: avgMs, downloadMbps: downloadMbps,
-                                score: score, grade: grade)
+                                score: score, grade: grade, disguiseScore: disguiseScore)
         history.insert(rec, at: 0)
         if history.count > 100 { history = Array(history.prefix(100)) }
         saveHistory()
