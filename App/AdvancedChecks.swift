@@ -5,10 +5,26 @@ import Darwin
 struct StreamResult: Identifiable {
     let id = UUID()
     var name: String
-    var status: String = "未检测"   // 可用 / 可达 / 受限 / 不可达 / 未知
+    var statusCode: String = "unknown"   // available / reachable / restricted / unreachable / unknown
     var region: String = "—"
-    var evidence: String = ""
+    var evidenceKey: LKey? = nil
+    var evidenceArgs: [String] = []
     var ms: Double? = nil
+    var status: String {
+        switch statusCode {
+        case "available": return L10n.t(.statusAvailable)
+        case "reachable": return L10n.t(.statusReachable)
+        case "restricted": return L10n.t(.statusRestricted)
+        case "unreachable": return L10n.t(.statusUnreachable)
+        default: return L10n.t(.statusUnknown)
+        }
+    }
+    var regionDisplay: String { region == "未知" ? L10n.t(.unknown) : region }
+    var evidence: String {
+        guard let k = evidenceKey else { return "" }
+        let args = evidenceArgs.map { $0 == "未知" ? L10n.t(.unknown) : $0 }
+        return String(format: L10n.t(k), arguments: args.map { $0 as CVarArg })
+    }
 }
 
 struct DNSResolver: Identifiable {
@@ -21,24 +37,44 @@ struct DNSResolver: Identifiable {
 struct WebRTCCandidate: Identifiable {
     let id = UUID()
     var server: String
-    var mapped: String      // ip:port 或 无响应
-    var verdict: String
+    var mapped: String      // ip:port 或内部哨兵 "无响应"
+    var verdictCode: Int    // 0 一致 1 不同 2 UDP 被拦
+    var mappedDisplay: String { mapped == "无响应" ? L10n.t(.noResponse) : mapped }
+    var verdict: String {
+        switch verdictCode {
+        case 0: return L10n.t(.verdictSame)
+        case 1: return L10n.t(.verdictDiff)
+        default: return L10n.t(.verdictBlocked)
+        }
+    }
 }
 
 struct PortResult: Identifiable {
     let id = UUID()
     var name: String
+    var nameKey: LKey? = nil
     var target: String
     var open: Bool? = nil   // nil = 未知
     var ms: Double? = nil
-    var note: String = ""
+    var noteKey: LKey? = nil
+    var displayName: String { nameKey.map { L10n.t($0) } ?? name }
+    var note: String { noteKey.map { L10n.t($0) } ?? "" }
 }
 
 struct BlacklistSource: Identifiable {
     let id = UUID()
-    var name: String
-    var result: String
+    var nameKey: LKey
+    var resultKey: LKey
+    var resultArgs: [String] = []
     var url: String
+    var name: String { L10n.t(nameKey) }
+    var result: String {
+        let args = resultArgs.map { a -> String in
+            if a.hasPrefix("key:"), let k = LKey(rawValue: String(a.dropFirst(4))) { return L10n.t(k) }
+            return a
+        }
+        return String(format: L10n.t(resultKey), arguments: args.map { $0 as CVarArg })
+    }
 }
 
 extension SpeedStore {
@@ -80,87 +116,100 @@ extension SpeedStore {
         if let f = await Self.fetchPage("https://www.netflix.com/title/80018499") {
             var r = StreamResult(name: "Netflix", ms: f.ms)
             if f.body.contains("not available") || f.body.contains("unavailable") || f.status == 403 {
-                r.status = "受限"; r.evidence = "HTTP \(f.status)，页面含不可用提示"
+                r.statusCode = "restricted"; r.evidenceKey = .evHTTPUnavailable; r.evidenceArgs = ["\(f.status)"]
             } else if f.status == 200 {
-                r.status = "可达"
+                r.statusCode = "reachable"
                 r.region = Self.regexFirst(#"netflix\.com/([a-z]{2})[-/]"#, f.finalURL) ?? "未知"
-                r.evidence = "HTTP 200，最终地址 \(f.finalURL.prefix(60))；能否播放片库需登录确认"
-            } else { r.status = "未知"; r.evidence = "HTTP \(f.status)" }
+                r.evidenceKey = .evNetflixOK; r.evidenceArgs = [String(f.finalURL.prefix(60))]
+            } else { r.statusCode = "unknown"; r.evidenceKey = .evHTTPOnly; r.evidenceArgs = ["\(f.status)"] }
             results.append(r)
-        } else { results.append(StreamResult(name: "Netflix", status: "不可达", evidence: "请求超时/失败")) }
+        } else { results.append(StreamResult(name: "Netflix", statusCode: "unreachable", evidenceKey: .evTimeout)) }
 
         // YouTube Premium
         if let f = await Self.fetchPage("https://www.youtube.com/premium") {
             var r = StreamResult(name: "YouTube Premium", ms: f.ms)
             r.region = Self.regexFirst(#""gl"\s*:\s*"([A-Z]{2})""#, f.body)?.uppercased() ?? "未知"
             if f.body.contains("premium is not available") || f.body.contains("not available in your country") {
-                r.status = "受限"; r.evidence = "页面提示该地区不支持 Premium"
+                r.statusCode = "restricted"; r.evidenceKey = .evPremiumUnavailable
             } else if f.status == 200 {
-                r.status = "可用"; r.evidence = "HTTP 200，页面地区 GL=\(r.region)"
-            } else { r.status = "未知"; r.evidence = "HTTP \(f.status)" }
+                r.statusCode = "available"; r.evidenceKey = .evPremiumOK; r.evidenceArgs = [r.region]
+            } else { r.statusCode = "unknown"; r.evidenceKey = .evHTTPOnly; r.evidenceArgs = ["\(f.status)"] }
             results.append(r)
-        } else { results.append(StreamResult(name: "YouTube Premium", status: "不可达", evidence: "请求超时/失败")) }
+        } else { results.append(StreamResult(name: "YouTube Premium", statusCode: "unreachable", evidenceKey: .evTimeout)) }
 
         // Disney+
         if let f = await Self.fetchPage("https://www.disneyplus.com/") {
             var r = StreamResult(name: "Disney+", ms: f.ms)
             r.region = Self.regexFirst(#"disneyplus\.com/([a-z]{2}-[a-z]{2})"#, f.finalURL) ?? "未知"
             if f.body.contains("not available in your region") || f.body.contains("unavailable in your") {
-                r.status = "受限"; r.evidence = "页面提示地区不可用"
+                r.statusCode = "restricted"; r.evidenceKey = .evDisneyRestricted
             } else if f.status == 200 {
-                r.status = "可达"; r.evidence = "HTTP 200，跳转地区 \(r.region)；播放需登录确认"
-            } else { r.status = "未知"; r.evidence = "HTTP \(f.status)" }
+                r.statusCode = "reachable"; r.evidenceKey = .evDisneyOK; r.evidenceArgs = [r.region]
+            } else { r.statusCode = "unknown"; r.evidenceKey = .evHTTPOnly; r.evidenceArgs = ["\(f.status)"] }
             results.append(r)
-        } else { results.append(StreamResult(name: "Disney+", status: "不可达", evidence: "请求超时/失败")) }
+        } else { results.append(StreamResult(name: "Disney+", statusCode: "unreachable", evidenceKey: .evTimeout)) }
 
         // ChatGPT
         if let f = await Self.fetchPage("https://chatgpt.com/") {
             var r = StreamResult(name: "ChatGPT", ms: f.ms)
             if f.body.contains("unsupported_country") || f.body.contains("not available in your country") || f.body.contains("unavailable in your region") {
-                r.status = "受限"; r.evidence = "页面含地区不支持提示"
+                r.statusCode = "restricted"; r.evidenceKey = .evRegionUnsupported
             } else if f.status == 200 {
-                r.status = "可达"; r.evidence = "HTTP 200，未见地区拦截提示"
-            } else { r.status = "未知"; r.evidence = "HTTP \(f.status)" }
+                r.statusCode = "reachable"; r.evidenceKey = .evNoRegionBlock
+            } else { r.statusCode = "unknown"; r.evidenceKey = .evHTTPOnly; r.evidenceArgs = ["\(f.status)"] }
             results.append(r)
-        } else { results.append(StreamResult(name: "ChatGPT", status: "不可达", evidence: "请求超时/失败")) }
+        } else { results.append(StreamResult(name: "ChatGPT", statusCode: "unreachable", evidenceKey: .evTimeout)) }
 
         // OpenAI API（401 = 可达需Key，403含unsupported = 地区受限）
         if let f = await Self.fetchPage("https://api.openai.com/v1/models") {
             var r = StreamResult(name: "OpenAI API", ms: f.ms)
-            if f.status == 401 { r.status = "可用"; r.evidence = "HTTP 401（需 API Key，说明地区放行）" }
-            else if f.body.contains("unsupported") || f.status == 403 { r.status = "受限"; r.evidence = "HTTP \(f.status)，疑似地区拦截" }
-            else { r.status = "未知"; r.evidence = "HTTP \(f.status)" }
+            if f.status == 401 { r.statusCode = "available"; r.evidenceKey = .evOpenAI401 }
+            else if f.body.contains("unsupported") || f.status == 403 { r.statusCode = "restricted"; r.evidenceKey = .evOpenAIRestricted; r.evidenceArgs = ["\(f.status)"] }
+            else { r.statusCode = "unknown"; r.evidenceKey = .evHTTPOnly; r.evidenceArgs = ["\(f.status)"] }
             results.append(r)
-        } else { results.append(StreamResult(name: "OpenAI API", status: "不可达", evidence: "请求超时/失败")) }
+        } else { results.append(StreamResult(name: "OpenAI API", statusCode: "unreachable", evidenceKey: .evTimeout)) }
 
         // Claude
         if let f = await Self.fetchPage("https://claude.ai/") {
             var r = StreamResult(name: "Claude", ms: f.ms)
             if f.body.contains("not available") || f.body.contains("unsupported") || f.finalURL.contains("unavailable") {
-                r.status = "受限"; r.evidence = "页面/跳转含不可用提示"
+                r.statusCode = "restricted"; r.evidenceKey = .evClaudeRestricted
             } else if f.status == 200 {
-                r.status = "可达"; r.evidence = "HTTP 200，未见地区拦截提示"
-            } else { r.status = "未知"; r.evidence = "HTTP \(f.status)" }
+                r.statusCode = "reachable"; r.evidenceKey = .evNoRegionBlock
+            } else { r.statusCode = "unknown"; r.evidenceKey = .evHTTPOnly; r.evidenceArgs = ["\(f.status)"] }
             results.append(r)
-        } else { results.append(StreamResult(name: "Claude", status: "不可达", evidence: "请求超时/失败")) }
+        } else { results.append(StreamResult(name: "Claude", statusCode: "unreachable", evidenceKey: .evTimeout)) }
 
         // TikTok
         if let f = await Self.fetchPage("https://www.tiktok.com/") {
             var r = StreamResult(name: "TikTok", ms: f.ms)
             r.region = Self.regexFirst(#""region"\s*:\s*"([A-Z]{2})""#, f.body)?.uppercased() ?? "未知"
-            if f.status == 200 { r.status = "可达"; r.evidence = "HTTP 200，页面地区 \(r.region)" }
-            else if f.status == 403 { r.status = "受限"; r.evidence = "HTTP 403" }
-            else { r.status = "未知"; r.evidence = "HTTP \(f.status)" }
+            if f.status == 200 { r.statusCode = "reachable"; r.evidenceKey = .evTikTokOK; r.evidenceArgs = [r.region] }
+            else if f.status == 403 { r.statusCode = "restricted"; r.evidenceKey = .evHTTPOnly; r.evidenceArgs = ["403"] }
+            else { r.statusCode = "unknown"; r.evidenceKey = .evHTTPOnly; r.evidenceArgs = ["\(f.status)"] }
             results.append(r)
-        } else { results.append(StreamResult(name: "TikTok", status: "不可达", evidence: "请求超时/失败")) }
+        } else { results.append(StreamResult(name: "TikTok", statusCode: "unreachable", evidenceKey: .evTimeout)) }
 
         streaming = results
     }
 
     // MARK: 2. DNS 泄露检测（bash.ws 触发 + Cloudflare trace 对照，拿不到标未知）
+    var dnsVerdict: String {
+        let trace = dnsTraceIP.isEmpty ? "" : L10n.tf(.dnsTrace, dnsTraceIP, dnsTraceLoc)
+        switch dnsVerdictKind {
+        case 1: return L10n.t(.dnsChecking)
+        case 2: return L10n.tf(.dnsUnknownVerdict, trace)
+        case 3:
+            let countries = Set(dnsResolvers.map { $0.country }).sorted()
+                .joined(separator: L10n.t(.listSeparator))
+            return L10n.tf(.dnsFoundVerdict, dnsResolvers.count, countries, trace, exit.country)
+        default: return ""
+        }
+    }
     func checkDNSLeak() async {
         dnsResolvers = []
-        dnsVerdict = "检测中…"
+        dnsVerdictKind = 1
+        dnsTraceIP = ""; dnsTraceLoc = ""
         let testID = String(Int.random(in: 1_000_000...9_999_999))
         // 触发唯一子域名解析，让 bash.ws 记录实际递归解析器
         for i in 1...8 {
@@ -179,19 +228,12 @@ extension SpeedStore {
             }
         }
         // Cloudflare trace 对照出口
-        var traceNote = ""
         if let f = await Self.fetchPage("https://1.1.1.1/cdn-cgi/trace") {
-            let loc = Self.regexFirst(#"loc=([A-Z]{2})"#, f.body) ?? "?"
-            let ip = Self.regexFirst(#"ip=([0-9a-fA-F.:]+)"#, f.body) ?? "?"
-            traceNote = "Cloudflare trace 出口 \(ip)（\(loc)）"
+            dnsTraceLoc = Self.regexFirst(#"loc=([A-Z]{2})"#, f.body) ?? "?"
+            dnsTraceIP = Self.regexFirst(#"ip=([0-9a-fA-F.:]+)"#, f.body) ?? "?"
         }
         dnsResolvers = found
-        if found.isEmpty {
-            dnsVerdict = "未知：bash.ws 未返回解析器列表（可能被代理 DNS 拦截或服务无响应）。\(traceNote)。建议点下方跳转 dnsleaktest.com 手动确认：解析器国家/运营商应与出口一致，若出现本地运营商即泄露。"
-        } else {
-            let countries = Set(found.map { $0.country })
-            dnsVerdict = "共 \(found.count) 个解析器，国家：\(countries.joined(separator: "、"))。\(traceNote)。与出口归属地（\(exit.country)）不一致时可能 DNS 泄露或用了远程 DNS。"
-        }
+        dnsVerdictKind = found.isEmpty ? 2 : 3
     }
 
     // MARK: 3. WebRTC 详细（多 STUN 服务器逐条）
@@ -205,13 +247,12 @@ extension SpeedStore {
         var cands: [WebRTCCandidate] = []
         for (name, host, port) in servers {
             let mapped = await Self.stunMapped(host: host, port: port)
-            let verdict: String
             if let m = mapped {
                 let ipOnly = m.split(separator: ":").first.map(String.init) ?? m
-                verdict = (ipOnly == exit.ip) ? "与出口一致，无泄露" : "与出口不同，可能泄露真实 IP"
-                cands.append(WebRTCCandidate(server: "\(name) \(host):\(port)", mapped: m, verdict: verdict))
+                cands.append(WebRTCCandidate(server: "\(name) \(host):\(port)", mapped: m,
+                                             verdictCode: ipOnly == exit.ip ? 0 : 1))
             } else {
-                cands.append(WebRTCCandidate(server: "\(name) \(host):\(port)", mapped: "无响应", verdict: "UDP 被拦，防漏生效"))
+                cands.append(WebRTCCandidate(server: "\(name) \(host):\(port)", mapped: "无响应", verdictCode: 2))
             }
         }
         webrtcCandidates = cands
@@ -270,27 +311,27 @@ extension SpeedStore {
 
     // MARK: 4. 端口 / 协议可用性
     func checkPorts() async {
-        let tcpTargets: [(String, String, UInt16, String)] = [
-            ("HTTPS 443", "www.google.com", 443, "网页/大多数代理入口"),
-            ("HTTP 80", "example.com", 80, "明文网页"),
-            ("DNS over TCP 53", "one.one.one.one", 53, "传统 DNS（TCP）"),
-            ("DNS over TLS 853", "dns.google", 853, "DoT 加密 DNS"),
-            ("SSH 22", "github.com", 22, "Git SSH / 远程登录"),
+        let tcpTargets: [(String, String, UInt16, LKey)] = [
+            ("HTTPS 443", "www.google.com", 443, .noteHTTPS),
+            ("HTTP 80", "example.com", 80, .noteHTTP),
+            ("DNS over TCP 53", "one.one.one.one", 53, .noteDNS53),
+            ("DNS over TLS 853", "dns.google", 853, .noteDoT),
+            ("SSH 22", "github.com", 22, .noteSSH),
         ]
         var results: [PortResult] = []
-        for (name, host, port, note) in tcpTargets {
+        for (name, host, port, noteKey) in tcpTargets {
             let (open, ms) = await Self.tcpConnect(host: host, port: port)
-            results.append(PortResult(name: name, target: "\(host):\(port)", open: open, ms: ms, note: note))
+            results.append(PortResult(name: name, target: "\(host):\(port)", open: open, ms: ms, noteKey: noteKey))
         }
         // UDP / WireGuard 提示：以 STUN UDP 是否有响应为据，不编造 WG 握手结果
         let udpOK = webrtcCandidates.contains { $0.mapped != "无响应" }
         results.append(PortResult(
-            name: "UDP 出站（WireGuard 参考）",
+            name: "UDP",
+            nameKey: .udpName,
             target: "STUN 3478/19302",
             open: webrtcChecked ? udpOK : nil,
             ms: nil,
-            note: udpOK ? "UDP 可出站，WireGuard（常用 51820/UDP）大概率可连，具体看服务端端口"
-                        : "UDP 无响应，WireGuard 直连可能被拦，建议走 TCP/443 入口"))
+            noteKey: udpOK ? .udpNoteOK : .udpNoteBlocked))
         ports = results
     }
 
@@ -327,24 +368,30 @@ extension SpeedStore {
                 .filter { (risk[$0] as? Bool) == true }
                 .map { $0.replacingOccurrences(of: "is_", with: "") }
             sources.append(BlacklistSource(
-                name: "ipquery.io 风险",
-                result: "risk_score \(score < 0 ? "未知" : "\(score)")，标记：\(flags.isEmpty ? "无" : flags.joined(separator: "/"))",
+                nameKey: .blIpqueryName,
+                resultKey: .blIpqueryResult,
+                resultArgs: [score < 0 ? "key:unknown" : "\(score)",
+                             flags.isEmpty ? "key:blNone" : flags.joined(separator: "/")],
                 url: "https://ipquery.io/"))
         } else {
-            sources.append(BlacklistSource(name: "ipquery.io 风险", result: "查询失败，未知", url: "https://ipquery.io/"))
+            sources.append(BlacklistSource(nameKey: .blIpqueryName, resultKey: .blQueryFailed, url: "https://ipquery.io/"))
         }
         // ipapi.is 滥用标记（已在出口信息里）
         sources.append(BlacklistSource(
-            name: "ipapi.is 滥用/VPN/Tor",
-            result: "滥用 \(exit.isAbuser ? "有标记" : "无") · VPN \(exit.isVPN ? "是" : "否") · Tor \(exit.isTor ? "是" : "否") · 机房 \(exit.isDatacenter ? "是" : "否")",
+            nameKey: .blIpapiName,
+            resultKey: .blIpapiResult,
+            resultArgs: [exit.isAbuser ? "key:marked" : "key:blNone",
+                         exit.isVPN ? "key:yes" : "key:no",
+                         exit.isTor ? "key:yes" : "key:no",
+                         exit.isDatacenter ? "key:yes" : "key:no"],
             url: "https://ipapi.is/"))
         // 需网页/密钥的源：跳转查询，不编造
         let ip = exit.ip
-        sources.append(BlacklistSource(name: "AbuseIPDB 举报记录", result: "跳转查询（需网页确认）", url: "https://www.abuseipdb.com/check/\(ip)"))
-        sources.append(BlacklistSource(name: "Scamalytics 欺诈分", result: "跳转查询", url: "https://scamalytics.com/ip/\(ip)"))
-        sources.append(BlacklistSource(name: "IPQS 欺诈分", result: "跳转查询（75+留意/85+高风险/90+滥用）", url: "https://www.ipqualityscore.com/free-ip-lookup-proxy-vpn-test/lookup/\(ip)"))
-        sources.append(BlacklistSource(name: "CleanIP 纯净度", result: "跳转对照", url: "https://cleanip.io/"))
-        sources.append(BlacklistSource(name: "VirusTotal IP 信誉", result: "跳转查询", url: "https://www.virustotal.com/gui/ip-address/\(ip)"))
+        sources.append(BlacklistSource(nameKey: .blAbuseName, resultKey: .blAbuseResult, url: "https://www.abuseipdb.com/check/\(ip)"))
+        sources.append(BlacklistSource(nameKey: .blScamalyticsName, resultKey: .blJumpQuery, url: "https://scamalytics.com/ip/\(ip)"))
+        sources.append(BlacklistSource(nameKey: .blIPQSName, resultKey: .blIPQSResult, url: "https://www.ipqualityscore.com/free-ip-lookup-proxy-vpn-test/lookup/\(ip)"))
+        sources.append(BlacklistSource(nameKey: .blCleanIPName, resultKey: .blJumpCompare, url: "https://cleanip.io/"))
+        sources.append(BlacklistSource(nameKey: .blVTName, resultKey: .blJumpQuery, url: "https://www.virustotal.com/gui/ip-address/\(ip)"))
         blacklist = sources
     }
 
@@ -368,64 +415,74 @@ extension SpeedStore {
     // MARK: 6. 全面体检报告文本
     var reportText: String {
         var lines: [String] = []
-        lines.append("【节点全面体检报告】\(Date().formatted(date: .abbreviated, time: .shortened))")
-        lines.append("出口 IP：\(exit.ip)  IPv6：\(exit.ipv6)")
-        lines.append("归属地：\(exit.country) \(exit.region) \(exit.city) · 时区 \(exit.timezone)")
-        lines.append("运营商：\(exit.isp) · ASN：\(exit.asn)（\(exit.asnType)）")
-        lines.append("企业归属：\(exit.company) · 网段：\(exit.route) · RPKI：\(exit.rpki)")
-        lines.append("反向 DNS：\(exit.reverseDNS) · 网段注册：\(exit.regDate)")
-        lines.append("纯净度：\(score)/100（\(grade)）")
+        lines.append(L10n.tf(.rtTitle, Date().formatted(date: .abbreviated, time: .shortened)))
+        lines.append(L10n.tf(.rtExit, exit.ip, ipv6Display))
+        lines.append(L10n.tf(.rtLocation, exit.country, exit.region, exit.city, exit.timezone))
+        lines.append(L10n.tf(.rtISP, exit.isp, exit.asn, exit.asnType))
+        lines.append(L10n.tf(.rtCompany, exit.company, exit.route, exit.rpki))
+        lines.append(L10n.tf(.rtReverse, exit.reverseDNS, exit.regDate))
+        lines.append(L10n.tf(.rtPurity, score, grade))
         for item in scoreItems {
             lines.append("  \(item.title)：\(item.points > 0 ? "+" : "")\(item.points)（\(item.detail)）")
         }
-        lines.append("平均延迟：\(Int(avgMs)) ms · 下载：\(String(format: "%.1f", downloadMbps)) Mbps")
+        lines.append(L10n.tf(.rtAvg, Int(avgMs), downloadMbps))
         for t in targets {
             if let ms = t.ms {
-                lines.append("  \(t.name)：\(Int(ms)) ms（最快 \(Int(t.samples.min() ?? ms)) / 最慢 \(Int(t.samples.max() ?? ms))，DNS \(t.dnsMs.map { "\(Int($0)) ms" } ?? "未知")，成功 \(Int(t.successRate * 100))%）")
+                lines.append(L10n.tf(.rtTarget, t.name, Int(ms), Int(t.samples.min() ?? ms),
+                                     Int(t.samples.max() ?? ms),
+                                     t.dnsMs.map { "\(Int($0)) ms" } ?? L10n.t(.unknown),
+                                     Int(t.successRate * 100)))
             } else {
-                lines.append("  \(t.name)：超时")
+                lines.append(L10n.tf(.rtTargetTimeout, t.name))
             }
         }
         if !streaming.isEmpty {
-            lines.append("流媒体/AI 解锁：")
-            for s in streaming { lines.append("  \(s.name)：\(s.status)（地区 \(s.region)，\(s.evidence)）") }
+            lines.append(L10n.t(.rtStreaming))
+            for st in streaming {
+                lines.append(L10n.tf(.rtStreamItem, st.name, st.status, st.regionDisplay, st.evidence))
+            }
         }
-        if !dnsVerdict.isEmpty { lines.append("DNS 泄露：\(dnsVerdict)") }
+        if !dnsVerdict.isEmpty { lines.append(L10n.tf(.rtDNS, dnsVerdict)) }
         if !webrtcCandidates.isEmpty {
-            lines.append("WebRTC 候选：")
-            for c in webrtcCandidates { lines.append("  \(c.server) → \(c.mapped)（\(c.verdict)）") }
+            lines.append(L10n.t(.rtWebrtc))
+            for c in webrtcCandidates {
+                lines.append("  \(c.server) → \(c.mappedDisplay)（\(c.verdict)）")
+            }
         }
         if !ports.isEmpty {
-            lines.append("端口可用性：")
+            lines.append(L10n.t(.rtPorts))
             for p in ports {
-                let st = p.open == nil ? "未知" : (p.open! ? "通" : "不通")
-                lines.append("  \(p.name) \(p.target)：\(st)\(p.ms.map { " \(Int($0)) ms" } ?? "")")
+                let st = p.open == nil ? L10n.t(.unknown) : (p.open! ? L10n.t(.portOpen) : L10n.t(.portClosed))
+                lines.append("  \(p.displayName) \(p.target)：\(st)\(p.ms.map { " \(Int($0)) ms" } ?? "")")
             }
         }
         if !blacklist.isEmpty {
-            lines.append("黑名单多源：")
+            lines.append(L10n.t(.rtBlacklist))
             for b in blacklist { lines.append("  \(b.name)：\(b.result)") }
         }
         if !disguiseItems.isEmpty {
-            lines.append("伪装度：\(disguiseScore)/100（\(disguiseGrade)）")
-            lines.append("  系统环境：时区 \(systemTimeZoneID) · 地区 \(systemRegionCode) · 语言 \(systemLanguageCode) · 屏幕 \(screenText) · \(deviceText)")
+            lines.append(L10n.tf(.rtDisguise, disguiseScore, disguiseGrade))
+            lines.append(L10n.tf(.rtSysEnv, systemTimeZoneID, systemRegionCode,
+                                 systemLanguageCode, screenText, deviceText))
             for item in disguiseItems {
                 lines.append("  \(item.title)：\(item.points > 0 ? "+" : "")\(item.points)（\(item.detail)）")
-                if item.points < 0 { lines.append("    修复：\(item.advice)") }
+                if item.points < 0 { lines.append(L10n.tf(.rtFix, item.advice)) }
             }
         }
-        lines.append("账号隔离体检（自检清单，已答 \(checklistAnsweredCount)/\(isolationChecklist.count)）：\(checklistRiskLevel)，风险指数 \(checklistRiskIndex)")
-        lines.append("  说明：App 无法直接读取 Chrome Profile 数据，以下为自检勾选结果，不代表读到了封号记录。")
+        lines.append(L10n.tf(.rtIsolation, checklistAnsweredCount, isolationChecklist.count,
+                             checklistRiskLevel, checklistRiskIndex))
+        lines.append(L10n.t(.rtIsolationNote))
         for item in isolationChecklist {
             if let ans = checklistAnswers[item.id] {
                 let risky = ans == item.riskyAnswer
-                lines.append("  \(item.title) \(ans ? "是" : "否")\(risky ? "（风险 +\(item.weight)）" : "")")
-                if risky { lines.append("    建议：\(item.advice)") }
+                lines.append("  \(item.title) \(ans ? L10n.t(.yes) : L10n.t(.no))\(risky ? L10n.tf(.rtChecklistRisk, item.weight) : "")")
+                if risky { lines.append("    " + L10n.tf(.advicePrefix, item.advice)) }
             } else {
-                lines.append("  \(item.title) 未答")
+                lines.append("  \(item.title) \(L10n.t(.rtUnanswered))")
             }
         }
-        lines.append("—— 节点测速 v1.2.0 · 作者小杜")
+        lines.append(L10n.t(.rtFooter))
         return lines.joined(separator: "\n")
+
     }
 }

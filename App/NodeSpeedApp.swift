@@ -4,9 +4,9 @@ enum ThemeMode: String, CaseIterable {
     case system, light, dark
     var label: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return L10n.t(.followSystem)
+        case .light: return L10n.t(.light)
+        case .dark: return L10n.t(.dark)
         }
     }
     var icon: String {
@@ -27,11 +27,13 @@ enum ThemeMode: String, CaseIterable {
 
 @main struct NodeSpeedApp: App {
     @StateObject private var store = SpeedStore()
+    @StateObject private var lang = LanguageManager.shared
     @AppStorage("themeMode") private var themeMode: ThemeMode = .system
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(store)
+                .environmentObject(lang)
                 .preferredColorScheme(themeMode.colorScheme)
         }
     }

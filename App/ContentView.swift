@@ -3,12 +3,23 @@ import Charts
 import UIKit
 
 struct ContentView: View {
+    @EnvironmentObject var lang: LanguageManager
+    @AppStorage("hasSeenOnboarding") private var hasSeenOnboarding = false
+    @State private var showOnboarding = false
     var body: some View {
         TabView {
-            Tab("主页", systemImage: "house.fill") { HomeView() }
-            Tab("设置", systemImage: "gearshape.fill") { SettingsView() }
+            Tab(L10n.t(.home), systemImage: "house.fill") { HomeView() }
+            Tab(L10n.t(.settings), systemImage: "gearshape.fill") { SettingsView() }
         }
         .tint(.primary)
+        .onAppear { if !hasSeenOnboarding { showOnboarding = true } }
+        .fullScreenCover(isPresented: $showOnboarding) {
+            OnboardingView {
+                hasSeenOnboarding = true
+                showOnboarding = false
+            }
+            .environmentObject(lang)
+        }
     }
 }
 
@@ -21,6 +32,7 @@ func card<V: View>(@ViewBuilder _ content: () -> V) -> some View {
 
 struct HomeView: View {
     @EnvironmentObject var store: SpeedStore
+    @EnvironmentObject var lang: LanguageManager
     @State private var reportImageURL: URL? = nil
     @State private var copied = false
     var body: some View {
@@ -45,7 +57,7 @@ struct HomeView: View {
                 .padding()
             }
             .background(Color(.systemBackground))
-            .navigationTitle("节点测速")
+            .navigationTitle(L10n.t(.appTitle))
             .task { if !store.exit.loaded { await store.fetchExit() } }
         }
     }
@@ -58,7 +70,7 @@ struct HomeView: View {
                     Text(store.avgMs > 0 ? "\(Int(store.avgMs)) ms" : "— ms")
                         .font(.system(size: 44, weight: .bold, design: .rounded))
                         .contentTransition(.numericText())
-                    Text("平均延迟 · 下载 \(String(format: "%.1f", store.downloadMbps)) Mbps")
+                    Text(L10n.tf(.avgLatencyDownload, store.downloadMbps))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -76,7 +88,7 @@ struct HomeView: View {
             Button {
                 Task { await store.runAll() }
             } label: {
-                Text(store.testing ? "全面体检中…" : "一键全面体检").frame(maxWidth: .infinity)
+                Text(store.testing ? L10n.t(.runningCheck) : L10n.t(.runFullCheck)).frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
             .disabled(store.testing)
@@ -85,23 +97,23 @@ struct HomeView: View {
 
     var exitCard: some View {
         card {
-            Text("当前出口").font(.headline)
-            row("IPv4 出口", store.exit.ip)
-            row("IPv6 出口", store.exit.ipv6)
-            row("归属地", "\(store.exit.country) \(store.exit.region) \(store.exit.city)")
-            row("ASN 归属", store.exit.asn)
-            row("ASN 类型", store.exit.asnType)
-            row("企业归属", store.exit.company)
-            row("运营商", store.exit.isp)
-            row("时区", store.exit.timezone)
-            row("反向 DNS", store.exit.reverseDNS)
-            row("网段 / 路由", store.exit.route)
-            row("RPKI 授权", store.exit.rpki)
-            row("网段名称", store.exit.netName)
-            row("网段注册日期", store.exit.regDate)
-            row("网段更新日期", store.exit.updatedDate)
-            if let rs = store.exit.riskScore { row("ipquery 风险分", "\(rs)（越低越干净）") }
-            row("双源对照", "\(store.exit.country2) \(store.exit.city2) · \(store.exit.isp2)")
+            Text(L10n.t(.currentExit)).font(.headline)
+            row(L10n.t(.ipv4Exit), store.exit.ip)
+            row(L10n.t(.ipv6Exit), store.ipv6Display)
+            row(L10n.t(.location), "\(store.exit.country) \(store.exit.region) \(store.exit.city)")
+            row(L10n.t(.asnOwner), store.exit.asn)
+            row(L10n.t(.asnType), store.exit.asnType)
+            row(L10n.t(.company), store.exit.company)
+            row(L10n.t(.isp), store.exit.isp)
+            row(L10n.t(.timezone), store.exit.timezone)
+            row(L10n.t(.reverseDNS), store.exit.reverseDNS)
+            row(L10n.t(.route), store.exit.route)
+            row(L10n.t(.rpki), store.exit.rpki)
+            row(L10n.t(.netName), store.exit.netName)
+            row(L10n.t(.netRegDate), store.exit.regDate)
+            row(L10n.t(.netUpdatedDate), store.exit.updatedDate)
+            if let rs = store.exit.riskScore { row("ipquery", L10n.tf(.riskScoreRow, rs)) }
+            row(L10n.t(.dualSource), "\(store.exit.country2) \(store.exit.city2) · \(store.exit.isp2)")
         }
     }
 
@@ -113,7 +125,7 @@ struct HomeView: View {
     var purityCard: some View {
         card {
             HStack(alignment: .firstTextBaseline) {
-                Text("IP 纯净度").font(.headline)
+                Text(L10n.t(.ipPurity)).font(.headline)
                 Spacer()
                 Text("\(store.score)").font(.system(size: 40, weight: .bold, design: .rounded))
                 Text("/ 100").foregroundStyle(.secondary)
@@ -124,16 +136,16 @@ struct HomeView: View {
                     .foregroundStyle(gradeColor)
             }
             ProgressView(value: Double(store.score), total: 100).tint(gradeColor)
-            Text("IP 信息与风险概览").font(.subheadline.weight(.semibold))
+            Text(L10n.t(.ipOverview)).font(.subheadline.weight(.semibold))
             HStack(spacing: 8) {
-                flag("住宅", !store.exit.hosting && !store.exit.isDatacenter)
-                flag("代理", store.exit.proxy || store.exit.isProxy2, bad: true)
+                flag(L10n.t(.flagResidential), !store.exit.hosting && !store.exit.isDatacenter)
+                flag(L10n.t(.flagProxy), store.exit.proxy || store.exit.isProxy2, bad: true)
                 flag("VPN", store.exit.isVPN, bad: true)
                 flag("Tor", store.exit.isTor, bad: true)
-                flag("机房", store.exit.hosting || store.exit.isDatacenter, bad: true)
-                flag("滥用", store.exit.isAbuser, bad: true)
+                flag(L10n.t(.flagDatacenter), store.exit.hosting || store.exit.isDatacenter, bad: true)
+                flag(L10n.t(.flagAbuse), store.exit.isAbuser, bad: true)
             }
-            Text("评估与建议").font(.subheadline.weight(.semibold))
+            Text(L10n.t(.assessment)).font(.subheadline.weight(.semibold))
             ForEach(store.scoreItems) { item in
                 DisclosureGroup {
                     Text(item.explanation.isEmpty ? item.detail : item.explanation)
@@ -153,29 +165,29 @@ struct HomeView: View {
                 }
             }
             Divider()
-            Text("IPQS 欺诈分说明").font(.subheadline.weight(.semibold))
-            Text("IPQualityScore 欺诈分 0–100，越高风险越大：75+ 值得留意，85+ 高风险，90+ 通常已有明确滥用记录；同时标记代理/VPN/Tor 与机器人、滥用行为。本项需 IPQS 密钥，未在 App 内编造分数，点下方跳转查询当前 IP。")
+            Text(L10n.t(.ipqsTitle)).font(.subheadline.weight(.semibold))
+            Text(L10n.t(.ipqsText))
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 12) {
-                linkBtn("IPQS 查询", "https://www.ipqualityscore.com/free-ip-lookup-proxy-vpn-test/lookup/\(store.exit.ip)")
+                linkBtn(L10n.t(.ipqsQuery), "https://www.ipqualityscore.com/free-ip-lookup-proxy-vpn-test/lookup/\(store.exit.ip)")
                 linkBtn("Scamalytics", "https://scamalytics.com/ip/\(store.exit.ip)")
                 linkBtn("IPPure", "https://ippure.com/")
             }
             Divider()
-            Text("技术指标").font(.subheadline.weight(.semibold))
-            row("网段 / 路由", store.exit.route)
-            row("RPKI 授权", store.exit.rpki)
-            row("ASN 类型", store.exit.asnType)
-            row("ASN 组织", store.exit.asnOrg)
-            row("WebRTC 出口", store.webrtcChecked ? (store.webrtcIP ?? "无响应（UDP 被拦）") : "未检测")
+            Text(L10n.t(.technical)).font(.subheadline.weight(.semibold))
+            row(L10n.t(.route), store.exit.route)
+            row(L10n.t(.rpki), store.exit.rpki)
+            row(L10n.t(.asnType), store.exit.asnType)
+            row(L10n.t(.asnOrg), store.exit.asnOrg)
+            row(L10n.t(.webrtcExit), store.webrtcChecked ? (store.webrtcIP ?? L10n.t(.noResponseUDP)) : L10n.t(.notChecked))
         }
     }
 
     var gradeColor: Color {
-        switch store.grade {
-        case "珍藏": return .green
-        case "合格": return .teal
-        case "一般": return .orange
+        switch store.gradeIndex {
+        case 0: return .green
+        case 1: return .teal
+        case 2: return .orange
         default: return .red
         }
     }
@@ -197,19 +209,19 @@ struct HomeView: View {
 
     var latencyCard: some View {
         card {
-            Text("延迟测速").font(.headline)
+            Text(L10n.t(.latencyTest)).font(.headline)
             ForEach(store.targets) { t in
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 4) {
                         if t.samples.isEmpty {
-                            Text("暂无采样").font(.caption).foregroundStyle(.secondary)
+                            Text(L10n.t(.noSamples)).font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Text("采样 \(t.samples.count) 次：最快 \(Int(t.samples.min() ?? 0)) ms · 平均 \(Int(t.samples.reduce(0, +) / Double(t.samples.count))) ms · 最慢 \(Int(t.samples.max() ?? 0)) ms")
+                            Text(L10n.tf(.samplesSummary, t.samples.count, Int(t.samples.min() ?? 0), Int(t.samples.reduce(0, +) / Double(t.samples.count)), Int(t.samples.max() ?? 0)))
                                 .font(.caption).foregroundStyle(.secondary)
                             Text(t.samples.map { "\(Int($0))" }.joined(separator: " / ") + " ms")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
-                        Text("DNS 解析耗时：\(t.dnsMs.map { "\(Int($0)) ms" } ?? "未知（未测/失败）")")
+                        Text(L10n.tf(.dnsTime, t.dnsMs.map { "\(Int($0)) ms" } ?? L10n.t(.unknownNotTested)))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -220,10 +232,10 @@ struct HomeView: View {
                             Text("\(Int(ms)) ms").monospacedDigit()
                                 .foregroundStyle(ms < 100 ? .green : ms < 250 ? .orange : .red)
                             Spacer()
-                            Text("抖动 \(Int(t.jitter)) ms · 成功 \(Int(t.successRate * 100))%")
+                            Text(L10n.tf(.jitterSuccess, Int(t.jitter), Int(t.successRate * 100)))
                                 .font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Text("超时").foregroundStyle(.red); Spacer()
+                            Text(L10n.t(.timeout)).foregroundStyle(.red); Spacer()
                         }
                     }.font(.subheadline)
                 }
@@ -233,7 +245,7 @@ struct HomeView: View {
 
     var downloadCard: some View {
         card {
-            Text("下载测速").font(.headline)
+            Text(L10n.t(.downloadTest)).font(.headline)
             Text("\(String(format: "%.1f", store.downloadMbps)) Mbps")
                 .font(.title2.weight(.bold).monospacedDigit())
             if store.downloadCurve.count > 1 {
@@ -246,16 +258,16 @@ struct HomeView: View {
                 .frame(height: 110)
                 .chartXAxis(.hidden)
             } else {
-                Text("开始测速后显示实时曲线").font(.caption).foregroundStyle(.secondary)
+                Text(L10n.t(.downloadCurveHint)).font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
 
-    func statusColor(_ status: String) -> Color {
-        switch status {
-        case "可用", "可达": return .green
-        case "受限", "不可达": return .red
+    func statusColor(_ code: String) -> Color {
+        switch code {
+        case "available", "reachable": return .green
+        case "restricted", "unreachable": return .red
         default: return .orange
         }
     }
@@ -263,12 +275,12 @@ struct HomeView: View {
     var streamingCard: some View {
         card {
             HStack {
-                Text("流媒体 / AI 解锁").font(.headline)
+                Text(L10n.t(.streamingTitle)).font(.headline)
                 Spacer()
-                Button("重测") { Task { await store.checkStreaming() } }.font(.caption)
+                Button(L10n.t(.retest)) { Task { await store.checkStreaming() } }.font(.caption)
             }
             if store.streaming.isEmpty {
-                Text("一键全面体检后显示 Netflix / YouTube Premium / Disney+ / ChatGPT / OpenAI / Claude / TikTok 可达性与地区判断")
+                Text(L10n.t(.streamingHint))
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(store.streaming) { r in
@@ -280,10 +292,10 @@ struct HomeView: View {
                         Text(r.status)
                             .font(.caption.weight(.bold))
                             .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(statusColor(r.status).opacity(0.15), in: .capsule)
-                            .foregroundStyle(statusColor(r.status))
+                            .background(statusColor(r.statusCode).opacity(0.15), in: .capsule)
+                            .foregroundStyle(statusColor(r.statusCode))
                     }
-                    Text("地区：\(r.region) · \(r.evidence)").font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.tf(.regionEvidence, r.regionDisplay, r.evidence)).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -292,12 +304,12 @@ struct HomeView: View {
     var dnsCard: some View {
         card {
             HStack {
-                Text("DNS 泄露检测").font(.headline)
+                Text(L10n.t(.dnsTitle)).font(.headline)
                 Spacer()
-                Button("重测") { Task { await store.checkDNSLeak() } }.font(.caption)
+                Button(L10n.t(.retest)) { Task { await store.checkDNSLeak() } }.font(.caption)
             }
             if store.dnsVerdict.isEmpty {
-                Text("全面体检时触发唯一子域名解析，对比实际递归解析器与出口归属").font(.caption).foregroundStyle(.secondary)
+                Text(L10n.t(.dnsHint)).font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(store.dnsVerdict).font(.caption).foregroundStyle(.secondary)
             }
@@ -314,20 +326,20 @@ struct HomeView: View {
     var webrtcCard: some View {
         card {
             HStack {
-                Text("WebRTC 泄露详细").font(.headline)
+                Text(L10n.t(.webrtcTitle)).font(.headline)
                 Spacer()
-                Button("重测") { Task { await store.checkWebRTC() } }.font(.caption)
+                Button(L10n.t(.retest)) { Task { await store.checkWebRTC() } }.font(.caption)
             }
             if store.webrtcCandidates.isEmpty {
-                Text("全面体检时向 3 个 STUN 服务器逐条查询映射地址").font(.caption).foregroundStyle(.secondary)
+                Text(L10n.t(.webrtcHint)).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(store.webrtcCandidates) { c in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
                         Text(c.server).font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Text(c.mapped).font(.subheadline.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(c.mapped == "无响应" ? .green : (c.verdict.contains("无泄露") ? .green : .red))
+                        Text(c.mappedDisplay).font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(c.verdictCode == 1 ? .red : .green)
                     }
                     Text(c.verdict).font(.caption).foregroundStyle(.secondary)
                 }
@@ -338,19 +350,19 @@ struct HomeView: View {
     var portsCard: some View {
         card {
             HStack {
-                Text("端口 / 协议可用性").font(.headline)
+                Text(L10n.t(.portsTitle)).font(.headline)
                 Spacer()
-                Button("重测") { Task { await store.checkPorts() } }.font(.caption)
+                Button(L10n.t(.retest)) { Task { await store.checkPorts() } }.font(.caption)
             }
             if store.ports.isEmpty {
-                Text("全面体检时检测 443/80/53/853/22 TCP 连通与 UDP 出站").font(.caption).foregroundStyle(.secondary)
+                Text(L10n.t(.portsHint)).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(store.ports) { p in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
-                        Text(p.name).font(.subheadline.weight(.medium))
+                        Text(p.displayName).font(.subheadline.weight(.medium))
                         Spacer()
-                        Text(p.open == nil ? "未知" : (p.open! ? "通" : "不通"))
+                        Text(p.open == nil ? L10n.t(.unknown) : (p.open! ? L10n.t(.portOpen) : L10n.t(.portClosed)))
                             .font(.caption.weight(.bold))
                             .foregroundStyle(p.open == nil ? .orange : (p.open! ? .green : .red))
                         if let ms = p.ms { Text("\(Int(ms)) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
@@ -364,12 +376,12 @@ struct HomeView: View {
     var blacklistCard: some View {
         card {
             HStack {
-                Text("黑名单 / IP 历史多源").font(.headline)
+                Text(L10n.t(.blacklistTitle)).font(.headline)
                 Spacer()
-                Button("重测") { Task { await store.checkBlacklist() } }.font(.caption)
+                Button(L10n.t(.retest)) { Task { await store.checkBlacklist() } }.font(.caption)
             }
             if store.blacklist.isEmpty {
-                Text("全面体检时查询 ipquery 风险分等免费源，其余跳转原站").font(.caption).foregroundStyle(.secondary)
+                Text(L10n.t(.blacklistHint)).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(store.blacklist) { b in
                 HStack(alignment: .top) {
@@ -378,7 +390,7 @@ struct HomeView: View {
                         Text(b.result).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    linkBtn("查询", b.url)
+                    linkBtn(L10n.t(.query), b.url)
                 }
             }
         }
@@ -386,10 +398,10 @@ struct HomeView: View {
 
 
     var disguiseColor: Color {
-        switch store.disguiseGrade {
-        case "伪装强": return .green
-        case "良好": return .teal
-        case "一般": return .orange
+        switch store.disguiseGradeIndex {
+        case 0: return .green
+        case 1: return .teal
+        case 2: return .orange
         default: return .red
         }
     }
@@ -397,9 +409,9 @@ struct HomeView: View {
     var disguiseCard: some View {
         card {
             HStack(alignment: .firstTextBaseline) {
-                Text("伪装度").font(.headline)
+                Text(L10n.t(.disguise)).font(.headline)
                 Spacer()
-                Button("重测") { Task { await store.checkDisguise() } }.font(.caption)
+                Button(L10n.t(.retest)) { Task { await store.checkDisguise() } }.font(.caption)
                 Text("\(store.disguiseScore)").font(.system(size: 40, weight: .bold, design: .rounded))
                 Text("/ 100").foregroundStyle(.secondary)
                 Text(store.disguiseGrade)
@@ -409,13 +421,13 @@ struct HomeView: View {
                     .foregroundStyle(disguiseColor)
             }
             ProgressView(value: Double(store.disguiseScore), total: 100).tint(disguiseColor)
-            Text("系统环境（本机实测）").font(.subheadline.weight(.semibold))
-            row("系统时区", store.systemTimeZoneID)
-            row("系统地区 / 语言", "\(store.systemRegionCode) / \(store.systemLanguageCode)（\(store.systemLanguagesText)）")
-            row("屏幕 / 系统", "\(store.screenText) · \(store.deviceText)")
-            row("出口国家", "\(store.exit.country)（\(store.exit.countryCode)）· 时区 \(store.exit.timezone)")
+            Text(L10n.t(.systemEnv)).font(.subheadline.weight(.semibold))
+            row(L10n.t(.systemTimezone), store.systemTimeZoneID)
+            row(L10n.t(.systemRegionLang), "\(store.systemRegionCode) / \(store.systemLanguageCode)（\(store.systemLanguagesText)）")
+            row(L10n.t(.screenSystem), "\(store.screenText) · \(store.deviceText)")
+            row(L10n.t(.exitCountry), L10n.tf(.exitCountryValue, store.exit.country, store.exit.countryCode, store.exit.timezone))
             if store.disguiseItems.isEmpty {
-                Text("一键全面体检或点重测后评分：时区、地区、语言、WebRTC/DNS/IPv6 泄露、代理标记、机房 IP 逐项加减分")
+                Text(L10n.t(.disguiseHint))
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(store.disguiseItems) { item in
@@ -440,15 +452,15 @@ struct HomeView: View {
     }
 
     var isolationColor: Color {
-        if store.checklistRiskLevel.contains("高") { return .red }
-        if store.checklistRiskLevel.contains("中") { return .orange }
+        if store.checklistAnsweredCount > 0 && store.checklistRiskIndex >= 50 { return .red }
+        if store.checklistAnsweredCount > 0 && store.checklistRiskIndex >= 25 { return .orange }
         return .green
     }
 
     var isolationCard: some View {
         card {
             HStack(alignment: .firstTextBaseline) {
-                Text("账号隔离体检").font(.headline)
+                Text(L10n.t(.isolationTitle)).font(.headline)
                 Spacer()
                 Text(store.checklistRiskLevel)
                     .font(.subheadline.weight(.bold))
@@ -456,13 +468,13 @@ struct HomeView: View {
                     .background(isolationColor.opacity(0.2), in: .capsule)
                     .foregroundStyle(isolationColor)
             }
-            Text("Chrome Profile 历史封号残留与账号隔离自检。说明：App 无法直接读取 Chrome 数据、也读不到封号记录，这是自检清单勾选 + 上方环境实测结合评估，勾得越实事求是越准。")
+            Text(L10n.t(.isolationIntro))
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
-                Text("已答 \(store.checklistAnsweredCount)/\(isolationChecklist.count) · 风险指数 \(store.checklistRiskIndex)")
+                Text(L10n.tf(.answeredRisk, store.checklistAnsweredCount, isolationChecklist.count, store.checklistRiskIndex))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("重置清单") { store.resetChecklist() }.font(.caption)
+                Button(L10n.t(.resetChecklist)) { store.resetChecklist() }.font(.caption)
             }
             ProgressView(value: Double(store.checklistRiskIndex), total: 100).tint(isolationColor)
             ForEach(isolationChecklist) { item in
@@ -470,14 +482,14 @@ struct HomeView: View {
                     Text(item.title).font(.subheadline.weight(.medium))
                     Text(item.why).font(.caption).foregroundStyle(.secondary)
                     HStack(spacing: 10) {
-                        answerButton(item, true, "是")
-                        answerButton(item, false, "否")
+                        answerButton(item, true, L10n.t(.yes))
+                        answerButton(item, false, L10n.t(.no))
                         if store.checklistAnswers[item.id] == item.riskyAnswer {
-                            Text("风险 +\(item.weight)").font(.caption.weight(.bold)).foregroundStyle(.red)
+                            Text(L10n.tf(.riskPlus, item.weight)).font(.caption.weight(.bold)).foregroundStyle(.red)
                         }
                     }
                     if store.checklistAnswers[item.id] == item.riskyAnswer {
-                        Text("建议：\(item.advice)").font(.caption).foregroundStyle(.orange)
+                        Text(L10n.tf(.advicePrefix, item.advice)).font(.caption).foregroundStyle(.orange)
                     }
                 }
                 .padding(.vertical, 4)
@@ -485,15 +497,15 @@ struct HomeView: View {
             Divider()
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("每号独立 Profile：Chrome 右上角头像 → 添加 → 每个账号一个 Profile，桌面快捷方式分开；不要在同一 Profile 里切换登录多个账号。")
-                    Text("独立 IP：主力账号固定一条干净出口（先查纯净度+伪装度），小号、被封号用过的 IP 不再登主力号；时区、语言、地区与 IP 国家一致。")
-                    Text("清残留步骤：新 Profile 不登录旧 Google 账号同步；设置 → 隐私和安全 → 清除浏览数据（Cookie、缓存、站点数据）；隔离 Profile 只留必需扩展；开 WebRTC 防漏与远程 DNS 后用本 App 复测。")
-                    Text("合规提醒：账号被封先走官方申诉；隔离是防关联、防误伤的卫生习惯，不要用新账号绕过平台封禁处罚。")
+                    Text(L10n.t(.guide1))
+                    Text(L10n.t(.guide2))
+                    Text(L10n.t(.guide3))
+                    Text(L10n.t(.guide4))
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             } label: {
-                Text("隔离建议（独立 Profile / 独立 IP / 清残留）").font(.subheadline.weight(.semibold))
+                Text(L10n.t(.isolationGuideTitle)).font(.subheadline.weight(.semibold))
             }
         }
     }
@@ -510,25 +522,25 @@ struct HomeView: View {
 
     var reportCard: some View {
         card {
-            Text("全面体检报告").font(.headline)
-            Text("生成可分享的报告卡图片，或复制文本报告").font(.caption).foregroundStyle(.secondary)
+            Text(L10n.t(.reportCard)).font(.headline)
+            Text(L10n.t(.reportHint)).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 12) {
-                Button(copied ? "已复制" : "复制文本报告") {
+                Button(copied ? L10n.t(.copied) : L10n.t(.copyReport)) {
                     UIPasteboard.general.string = store.reportText
                     copied = true
                 }
                 .buttonStyle(.glass)
-                Button("生成报告图") { makeReportImage() }
+                Button(L10n.t(.makeReportImage)) { makeReportImage() }
                     .buttonStyle(.glassProminent)
             }
             if let url = reportImageURL {
                 ShareLink(item: url) {
-                    Label("分享报告图", systemImage: "square.and.arrow.up")
+                    Label(L10n.t(.shareReportImage), systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(.glass)
             }
             ShareLink(item: store.reportText) {
-                Label("分享文本报告", systemImage: "text.bubble")
+                Label(L10n.t(.shareTextReport), systemImage: "text.bubble")
             }
             .buttonStyle(.glass)
         }
@@ -536,7 +548,7 @@ struct HomeView: View {
 
     @MainActor func makeReportImage() {
         let view = ReportCardView(
-            ip: store.exit.ip, ipv6: store.exit.ipv6,
+            ip: store.exit.ip, ipv6: store.ipv6Display,
             location: "\(store.exit.country) \(store.exit.city)",
             isp: store.exit.isp, asn: store.exit.asn,
             score: store.score, grade: store.grade,
@@ -548,7 +560,7 @@ struct HomeView: View {
         let renderer = ImageRenderer(content: view)
         renderer.scale = 3
         if let image = renderer.uiImage, let data = image.pngData() {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("节点体检报告.png")
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("node-report.png")
             try? data.write(to: url)
             reportImageURL = url
         }
@@ -556,16 +568,16 @@ struct HomeView: View {
 
     var historyCard: some View {
         card {
-            Text("历史记录").font(.headline)
+            Text(L10n.t(.historyTitle)).font(.headline)
             if store.history.count > 1 {
                 Chart(store.history.reversed()) { r in
-                    LineMark(x: .value("时间", r.date), y: .value("延迟", r.avgMs))
+                    LineMark(x: .value(L10n.t(.timeLabel), r.date), y: .value(L10n.t(.latencyLabel), r.avgMs))
                         .foregroundStyle(.orange)
                 }
                 .frame(height: 90).chartXAxis(.hidden)
             }
             if store.history.isEmpty {
-                Text("暂无记录").font(.caption).foregroundStyle(.secondary)
+                Text(L10n.t(.noRecords)).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(store.history.prefix(10)) { r in
                 HStack {
@@ -575,7 +587,7 @@ struct HomeView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text("\(Int(r.avgMs))ms \(String(format: "%.0f", r.downloadMbps))Mbps 纯净\(r.score)分\(r.disguiseScore.map { " 伪装\($0)分" } ?? "")")
+                    Text(L10n.tf(.historySummary, Int(r.avgMs), r.downloadMbps, r.score) + (r.disguiseScore.map { L10n.tf(.historyDisguisePart, $0) } ?? ""))
                         .font(.caption.monospacedDigit())
                 }
             }
@@ -585,15 +597,28 @@ struct HomeView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var store: SpeedStore
+    @EnvironmentObject var lang: LanguageManager
     @AppStorage("themeMode") private var themeMode: ThemeMode = .system
     @State private var confirmClear = false
+    @State private var showTutorial = false
+
+    var languageOptions: [(mode: String, label: String)] {
+        [
+            ("system", L10n.tf(.followSystemWith, LanguageManager.systemLanguage.nativeName)),
+            ("zh-Hans", AppLanguage.zhHans.nativeName),
+            ("en", AppLanguage.en.nativeName),
+            ("zh-Hant", AppLanguage.zhHant.nativeName),
+            ("ja", AppLanguage.ja.nativeName),
+        ]
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     card {
-                        Text("外观").font(.headline)
-                        Picker("主题", selection: $themeMode) {
+                        Text(L10n.t(.appearance)).font(.headline)
+                        Picker(L10n.t(.theme), selection: $themeMode) {
                             ForEach(ThemeMode.allCases, id: \.self) { m in
                                 Label(m.label, systemImage: m.icon).tag(m)
                             }
@@ -601,12 +626,54 @@ struct SettingsView: View {
                         .pickerStyle(.segmented)
                     }
                     card {
-                        Text("数据").font(.headline)
-                        HStack { Text("历史记录"); Spacer(); Text("\(store.history.count) 条").foregroundStyle(.secondary) }
-                        Button("清空历史记录", role: .destructive) { confirmClear = true }
+                        Text(L10n.t(.language)).font(.headline)
+                        ForEach(languageOptions.indices, id: \.self) { idx in
+                            let opt = languageOptions[idx]
+                            Button {
+                                lang.setMode(opt.mode)
+                            } label: {
+                                HStack {
+                                    Text(opt.label).foregroundStyle(.primary)
+                                    Spacer()
+                                    if lang.languageMode == opt.mode {
+                                        Image(systemName: "checkmark")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, 2)
+                        }
                     }
                     card {
-                        Text("作者").font(.headline)
+                        Text(L10n.t(.tutorial)).font(.headline)
+                        Button {
+                            showTutorial = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "sparkles")
+                                    .foregroundStyle(.cyan)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.t(.tutorial)).foregroundStyle(.primary)
+                                    Text(L10n.t(.tutorialSubtitle))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    card {
+                        Text(L10n.t(.dataSection)).font(.headline)
+                        HStack { Text(L10n.t(.historyRecords)); Spacer(); Text(L10n.tf(.recordsCount, store.history.count)).foregroundStyle(.secondary) }
+                        Button(L10n.t(.clearHistory), role: .destructive) { confirmClear = true }
+                    }
+                    card {
+                        Text(L10n.t(.author)).font(.headline)
                         Link(destination: URL(string: "https://github.com/jdjdjdjdde752-lgtm")!) {
                             HStack(spacing: 14) {
                                 Image("AuthorAvatar").resizable().scaledToFill()
@@ -621,23 +688,26 @@ struct SettingsView: View {
                         }
                     }
                     card {
-                        Text("关于").font(.headline)
-                        HStack { Text("版本"); Spacer(); Text("1.2.0").foregroundStyle(.secondary) }
-                        Text("出口数据：ipify / ipwho.is / ipquery / ipapi.is / RIPEstat 多源交叉；纯净度为 App 内透明算法，IPQS 等需密钥的分数不编造，跳转原站查询。流媒体解锁以站点实际响应为准，拿不准标未知。伪装度为系统环境与出口实测的透明评分；账号隔离体检是自检清单，App 无法读取 Chrome 数据或封号记录。")
+                        Text(L10n.t(.about)).font(.headline)
+                        HStack { Text(L10n.t(.version)); Spacer(); Text("1.2.1").foregroundStyle(.secondary) }
+                        Text(L10n.t(.aboutText))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding()
             }
             .background(Color(.systemBackground))
-            .navigationTitle("设置")
-            .confirmationDialog("清空全部历史记录？", isPresented: $confirmClear) {
-                Button("清空", role: .destructive) { store.clearHistory() }
+            .navigationTitle(L10n.t(.settings))
+            .confirmationDialog(L10n.t(.clearHistoryConfirm), isPresented: $confirmClear) {
+                Button(L10n.t(.clear), role: .destructive) { store.clearHistory() }
+            }
+            .fullScreenCover(isPresented: $showTutorial) {
+                OnboardingView { showTutorial = false }
+                    .environmentObject(lang)
             }
         }
     }
 }
-
 
 struct ReportCardView: View {
     var ip: String
@@ -656,7 +726,7 @@ struct ReportCardView: View {
     var dateText: String
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("节点全面体检报告").font(.title2.weight(.bold))
+            Text(L10n.t(.reportTitle)).font(.title2.weight(.bold))
             Text(dateText).font(.caption).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline) {
                 Text("\(score)").font(.system(size: 56, weight: .bold, design: .rounded))
@@ -668,18 +738,18 @@ struct ReportCardView: View {
                 }
             }
             Divider()
-            Text("出口：\(ip)").font(.subheadline)
-            Text("IPv6：\(ipv6)").font(.subheadline)
-            Text("归属地：\(location)").font(.subheadline)
-            Text("运营商：\(isp)").font(.subheadline)
-            Text("伪装度：\(disguiseScore)/100（\(disguiseGrade)）· 账号隔离：\(isolationLevel)").font(.subheadline)
-            Text("ASN：\(asn)").font(.subheadline)
+            Text(L10n.tf(.reportExit, ip)).font(.subheadline)
+            Text(L10n.tf(.reportIPv6, ipv6)).font(.subheadline)
+            Text(L10n.tf(.reportLocation, location)).font(.subheadline)
+            Text(L10n.tf(.reportISP, isp)).font(.subheadline)
+            Text(L10n.tf(.reportDisguise, disguiseScore, disguiseGrade, isolationLevel)).font(.subheadline)
+            Text(L10n.tf(.reportASN, asn)).font(.subheadline)
             if !streaming.isEmpty {
                 Divider()
-                Text("解锁：" + streaming.joined(separator: " · ")).font(.caption)
+                Text(L10n.t(.reportUnlock) + streaming.joined(separator: " · ")).font(.caption)
             }
             Divider()
-            Text("节点测速 v1.2.0 · 作者小杜").font(.caption).foregroundStyle(.secondary)
+            Text(L10n.t(.reportFooter)).font(.caption).foregroundStyle(.secondary)
         }
         .padding(24)
         .frame(width: 420)

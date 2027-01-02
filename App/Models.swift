@@ -62,10 +62,13 @@ final class SpeedStore: ObservableObject {
     @Published var webrtcIP: String? = nil
     @Published var webrtcChecked = false
     @Published var history: [HistoryRecord] = []
-    @Published var statusText = "点开始测速"
+    @Published var statusKey: LKey = .tapToStart
+    var statusText: String { L10n.t(statusKey) }
     @Published var streaming: [StreamResult] = []
     @Published var dnsResolvers: [DNSResolver] = []
-    @Published var dnsVerdict: String = ""
+    @Published var dnsVerdictKind = 0  // 0 未检测 1 检测中 2 未知 3 已拿到解析器
+    @Published var dnsTraceIP = ""
+    @Published var dnsTraceLoc = ""
     @Published var webrtcCandidates: [WebRTCCandidate] = []
     @Published var ports: [PortResult] = []
     @Published var blacklist: [BlacklistSource] = []
@@ -94,7 +97,7 @@ final class SpeedStore: ObservableObject {
            let v6 = j["ip"] as? String, v6.contains(":") {
             e.ipv6 = v6
         } else {
-            e.ipv6 = "无（纯 IPv4 出口）"
+            e.ipv6 = ""
         }
         guard e.ip != "—" else { exit = e; return }
         e.loaded = true
@@ -333,110 +336,107 @@ final class SpeedStore: ObservableObject {
         guard exit.loaded else { return [] }
         var items: [ScoreItem] = []
         var base = 60
-        items.append(.init(title: "基础分", detail: "所有出口起点", points: base))
+        items.append(.init(title: L10n.t(.baseScore), detail: L10n.t(.baseDetail), points: base, explanation: L10n.t(.expBase)))
         // IP 类型
         if exit.hosting {
-            items.append(.init(title: "IP 类型", detail: "机房/托管 IP（hosting=true）", points: -30)); base -= 30
+            items.append(.init(title: L10n.t(.ipType), detail: L10n.t(.ipTypeHosting), points: -30, explanation: L10n.t(.expIPType))); base -= 30
         } else if exit.mobile {
-            items.append(.init(title: "IP 类型", detail: "移动网络 IP", points: 10)); base += 10
+            items.append(.init(title: L10n.t(.ipType), detail: L10n.t(.ipTypeMobile), points: 10, explanation: L10n.t(.expIPType))); base += 10
         } else {
-            items.append(.init(title: "IP 类型", detail: "住宅/宽带 IP（非机房）", points: 25)); base += 25
+            items.append(.init(title: L10n.t(.ipType), detail: L10n.t(.ipTypeResidential), points: 25, explanation: L10n.t(.expIPType))); base += 25
         }
         // 代理标记
         if exit.proxy {
-            items.append(.init(title: "代理标记", detail: "已知代理/VPN 出口（proxy=true）", points: -25)); base -= 25
+            items.append(.init(title: L10n.t(.proxyFlag), detail: L10n.t(.proxyBad), points: -25, explanation: L10n.t(.expProxy))); base -= 25
         } else {
-            items.append(.init(title: "代理标记", detail: "未被标记为代理", points: 10)); base += 10
+            items.append(.init(title: L10n.t(.proxyFlag), detail: L10n.t(.proxyGood), points: 10, explanation: L10n.t(.expProxy))); base += 10
         }
         // ASN 信誉
         let ispLow = (exit.isp + " " + exit.asn).lowercased()
         let homeISPs = ["comcast", "cox", "at&t", "centurylink", "charter", "spectrum", "verizon", "chunghwa", "hinet", "kt ", "sk broadband", "lg u+", "ntt", "softbank", "kddi", "china telecom", "china unicom", "china mobile", "hkt", "singtel", "starhub"]
         let dcASNs = ["amazon", "google", "microsoft", "cloudflare", "digitalocean", "linode", "vultr", "ovh", "hetzner", "oracle", "alibaba", "tencent", "sakura", "contabo", "m247", "datacamp"]
         if homeISPs.contains(where: { ispLow.contains($0) }) {
-            items.append(.init(title: "ASN 信誉", detail: "知名家宽运营商 \(exit.isp)", points: 10)); base += 10
+            items.append(.init(title: L10n.t(.asnReputation), detail: L10n.tf(.asnHome, exit.isp), points: 10, explanation: L10n.t(.expASN))); base += 10
         } else if dcASNs.contains(where: { ispLow.contains($0) }) {
-            items.append(.init(title: "ASN 信誉", detail: "机房/云厂商 ASN \(exit.isp)", points: -15)); base -= 15
+            items.append(.init(title: L10n.t(.asnReputation), detail: L10n.tf(.asnDC, exit.isp), points: -15, explanation: L10n.t(.expASN))); base -= 15
         } else {
-            items.append(.init(title: "ASN 信誉", detail: "普通运营商 \(exit.isp)", points: 0))
+            items.append(.init(title: L10n.t(.asnReputation), detail: L10n.tf(.asnNormal, exit.isp), points: 0, explanation: L10n.t(.expASN)))
         }
         // 地理一致性
         if exit.country2 != "—" {
             if exit.country == exit.country2 {
-                items.append(.init(title: "地理一致性", detail: "双源国家一致（\(exit.country)）", points: 5)); base += 5
+                items.append(.init(title: L10n.t(.geoConsistency), detail: L10n.tf(.geoSame, exit.country), points: 5, explanation: L10n.t(.expGeo))); base += 5
             } else {
-                items.append(.init(title: "地理一致性", detail: "双源国家不一致：\(exit.country) vs \(exit.country2)", points: -10)); base -= 10
+                items.append(.init(title: L10n.t(.geoConsistency), detail: L10n.tf(.geoDiff, exit.country, exit.country2), points: -10, explanation: L10n.t(.expGeo))); base -= 10
             }
         }
-        if exit.isVPN { items.append(.init(title: "VPN 标记", detail: "ipapi.is 标记为 VPN 出口", points: -20)); base -= 20 }
-        if exit.isTor { items.append(.init(title: "Tor 标记", detail: "Tor 出口节点", points: -30)); base -= 30 }
-        if exit.isAbuser { items.append(.init(title: "滥用记录", detail: "ipapi.is 标记近期滥用", points: -20)); base -= 20 }
-        if exit.isDatacenter && !exit.hosting { items.append(.init(title: "机房标记", detail: "ipapi.is 标记数据中心", points: -15)); base -= 15 }
+        if exit.isVPN { items.append(.init(title: L10n.t(.vpnFlag), detail: L10n.t(.vpnDetail), points: -20, explanation: L10n.t(.expVPN))); base -= 20 }
+        if exit.isTor { items.append(.init(title: L10n.t(.torFlag), detail: L10n.t(.torDetail), points: -30, explanation: L10n.t(.expTor))); base -= 30 }
+        if exit.isAbuser { items.append(.init(title: L10n.t(.abuseRecord), detail: L10n.t(.abuseDetail), points: -20, explanation: L10n.t(.expAbuse))); base -= 20 }
+        if exit.isDatacenter && !exit.hosting { items.append(.init(title: L10n.t(.datacenterFlag), detail: L10n.t(.datacenterDetail), points: -15, explanation: L10n.t(.expDatacenter))); base -= 15 }
         // WebRTC
         if webrtcChecked {
             if let w = webrtcIP {
                 if w == exit.ip {
-                    items.append(.init(title: "WebRTC 泄露", detail: "STUN 出口与当前 IP 一致，无泄露", points: 5)); base += 5
+                    items.append(.init(title: L10n.t(.webrtcLeak), detail: L10n.t(.webrtcSame), points: 5, explanation: L10n.t(.expWebRTC))); base += 5
                 } else {
-                    items.append(.init(title: "WebRTC 泄露", detail: "STUN 出口 \(w) 与当前 IP 不同，可能泄露真实 IP", points: -20)); base -= 20
+                    items.append(.init(title: L10n.t(.webrtcLeak), detail: L10n.tf(.webrtcDiff, w), points: -20, explanation: L10n.t(.expWebRTC))); base -= 20
                 }
             } else {
-                items.append(.init(title: "WebRTC 泄露", detail: "STUN 无响应（UDP 被拦，防漏生效）", points: 5)); base += 5
+                items.append(.init(title: L10n.t(.webrtcLeak), detail: L10n.t(.webrtcNoResp), points: 5, explanation: L10n.t(.expWebRTC))); base += 5
             }
         }
         _ = base
-        let explanations: [String: String] = [
-            "基础分": "所有出口的起点分，之后按住宅/机房、代理标记、ASN 信誉等逐项加减，封顶 100、下限 0。等级：珍藏≥90、合格≥75、一般≥55、高危<55。",
-            "IP 类型": "住宅/宽带 IP 最接近真实用户，风控最宽松；机房 IP 一眼被识别为服务器，注册、登录、流媒体都容易被拦。移动 IP 居中。",
-            "代理标记": "被公开代理/VPN 数据库收录的出口，平台可直接识别并限流或封号；未标记说明还没进公开名单。",
-            "ASN 信誉": "知名家宽运营商（Comcast、Cox、中华电信、KT 等）的网段信誉最好；云厂商/机房 ASN（Amazon、Google、Hetzner 等）默认按服务器对待。",
-            "地理一致性": "两个独立数据库对国家判断一致，说明定位稳定；不一致常见于新网段、 anycast 或数据库过期，风控会多看一眼。",
-            "VPN 标记": "被标记为 VPN 出口的 IP，流媒体和 AI 服务常按地区政策拦截。",
-            "Tor 标记": "Tor 出口节点滥用记录多，绝大多数平台直接拒绝。",
-            "滥用记录": "近期有垃圾邮件、扫描、撞库等滥用举报，登录主力账号风险高。",
-            "机房标记": "数据中心网段，即使没被标 hosting，也按服务器 IP 对待。",
-            "WebRTC 泄露": "浏览器/客户端 WebRTC 的 STUN 请求可能绕过代理暴露真实 IP；STUN 出口与当前出口一致或 UDP 被拦，才算防漏生效。",
-        ]
-        for idx in items.indices {
-            items[idx].explanation = explanations[items[idx].title] ?? ""
-        }
         return items
     }
 
     var score: Int {
         max(0, min(100, scoreItems.reduce(0) { $0 + $1.points }))
     }
-    var grade: String {
+    var gradeIndex: Int {
         switch score {
-        case 90...100: return "珍藏"
-        case 75..<90: return "合格"
-        case 55..<75: return "一般"
-        default: return "高危"
+        case 90...100: return 0
+        case 75..<90: return 1
+        case 55..<75: return 2
+        default: return 3
         }
+    }
+    var grade: String {
+        switch gradeIndex {
+        case 0: return L10n.t(.gradeTreasure)
+        case 1: return L10n.t(.gradeQualified)
+        case 2: return L10n.t(.gradeAverage)
+        default: return L10n.t(.gradeHighRisk)
+        }
+    }
+    var ipv6Display: String {
+        if exit.ipv6.contains(":") { return exit.ipv6 }
+        return exit.loaded ? L10n.t(.noIPv6) : "—"
     }
 
     // MARK: 全流程
     func runAll() async {
         guard !testing else { return }
         testing = true
-        statusText = "查出口…"
+        statusKey = .checkingExit
         await fetchExit()
-        statusText = "测延迟…"
+        statusKey = .testingLatency
         await testLatency()
-        statusText = "测下载…"
+        statusKey = .testingDownload
         await testDownload()
-        statusText = "查 WebRTC 泄露…"
+        statusKey = .checkingWebRTC
         await checkWebRTC()
-        statusText = "查流媒体解锁…"
+        statusKey = .checkingStreaming
         await checkStreaming()
-        statusText = "查 DNS 泄露…"
+        statusKey = .checkingDNS
         await checkDNSLeak()
-        statusText = "查端口可用性…"
+        statusKey = .checkingPorts
         await checkPorts()
-        statusText = "查黑名单多源…"
+        statusKey = .checkingBlacklist
         await checkBlacklist()
-        statusText = "评估伪装度…"
+        statusKey = .evaluatingDisguise
         await checkDisguise()
-        statusText = "全面体检完成"
+        statusKey = .checkComplete
         testing = false
         let rec = HistoryRecord(date: Date(), ip: exit.ip,
                                 location: "\(exit.country) \(exit.city)",
